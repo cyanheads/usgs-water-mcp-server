@@ -177,6 +177,13 @@ const QUALIFIER_CODES: ReadonlyMap<string, string> = new Map([
   ['ZEROFLOW', 'ZFL'],
 ]);
 
+/** Shared item legend for the codes emitted by qualifierCodes. */
+export const QualifierSchema = z
+  .string()
+  .describe(
+    'Approval status comes first when present (A approved, P provisional). Peaks carry no approval status. Qualifiers follow in USGS order. Codes include e estimated, R revised after approval, Rat rating in development, < less than or > greater than the reported value, Ice ice, Bkw backwater, Fld flood, Dry dry, ZFL zero flow, Mnt maintenance, Eqp equipment malfunction, Ssn seasonal, Dis discontinued and *** unavailable. Unmapped statuses and qualifiers pass through verbatim (e.g. "OTHERAGENCY", "Static", "MONTHUNKNOWN").',
+  );
+
 /** Approval code first, then each qualifier, as WaterServices listed them. */
 function qualifierCodes(approvalStatus: string | null, qualifiers: readonly string[]): string[] {
   const codes = approvalStatus ? [APPROVAL_CODES.get(approvalStatus) ?? approvalStatus] : [];

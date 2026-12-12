@@ -23,6 +23,7 @@ function row(overrides: Partial<SiteCatalogSeries> & Pick<SiteCatalogSeries, 'ti
   return {
     parameterCd: '00060',
     parameterName: null,
+    primary: null,
     unit: null,
     statCd: null,
     beginDate: null,
@@ -44,6 +45,7 @@ const CATALOG: SiteDataCatalog = {
   series: [
     row({
       timeSeriesId: '2cf409b0d9694c01828f5d4ff14586a5',
+      primary: true,
       statCd: '00003',
       computationPeriod: 'Daily',
       computation: 'Mean',
@@ -51,6 +53,7 @@ const CATALOG: SiteDataCatalog = {
     }),
     row({
       timeSeriesId: '66a4e3fb8abe42fcb0942b5c0fe98f68',
+      primary: true,
       statCd: '00011',
       computationPeriod: 'Points',
       computation: 'Instantaneous',
@@ -58,6 +61,7 @@ const CATALOG: SiteDataCatalog = {
     }),
     row({
       timeSeriesId: '51a7ecee083843328f6609518990e022',
+      primary: true,
       computationPeriod: 'Water Year',
       computation: 'Max At Event Time',
       seriesType: 'peak',
@@ -91,6 +95,7 @@ describe('water_get_site_data_catalog', () => {
 
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toEqual(CATALOG);
+    expect(result.structuredContent).not.toHaveProperty('notice');
     const text = textContent(result.content[0]);
     expect(text).toContain('- **seriesType:** peak');
     expect(text).toContain('- **seriesType:** field');
@@ -142,6 +147,7 @@ describe('water_get_site_data_catalog', () => {
       'Rows with null seriesType are other computations, such as a water-year mean or maximum, and cannot be requested with water_get_series.',
     );
     const rowShape = waterGetSiteDataCatalog.output.shape.series.element.shape;
+    expect(rowShape.primary.description).toContain('120 days');
     expect(rowShape.seriesType.description).toContain('field for a field-measurement series');
     // The peak mapping keys on the computation alone, so neither description names a period.
     expect(rowShape.seriesType.description).toContain(

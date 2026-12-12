@@ -810,6 +810,45 @@ describe('statuses without a ranking', () => {
 });
 
 describe('#20: a statistics failure keeps the reading', () => {
+  it.each([
+    [
+      'a malformed intervals response',
+      () => jsonResponse('bad'),
+      'observationIntervals read failed. USGS Water Data Statistics API sent a response that is not JSON (water_get_conditions).',
+    ],
+    [
+      'a rejected API key',
+      () => jsonResponse({ error: { code: 'API_KEY_INVALID' } }, { status: 403 }),
+      'observationIntervals read failed. USGS Water Data Statistics API refused a request sent without an API key (API_KEY_INVALID).',
+    ],
+    [
+      'contradictory records',
+      () => jsonResponse({ type: 'FeatureCollection', features: [], next: null }),
+      `Inconsistent historical records. USGS Water Data Statistics API published 11-11 percentiles for series ${POTOMAC_DISCHARGE.daily} but no approved month that holds 11-11 (water_get_conditions).`,
+    ],
+  ] as const)(
+    'explains %s on a fallback series without suggesting a retry',
+    async (_, respond, note) => {
+      water.route(
+        ...readingRoutes('01646500', '00060'),
+        dailyMeansRoute('01646500', '00060', { features: [] }),
+        normalsRoute('01646500', '00060', '11-11'),
+        statisticsRoute('observationIntervals', respond, {
+          query: { parent_time_series_id: POTOMAC_DISCHARGE.daily },
+        }),
+      );
+      const { structured, text } = await conditions('01646500', '00060');
+      expect(structured).toMatchObject({
+        currentValue: '1940',
+        historicalContext: null,
+        historicalContextStatus: 'unavailable',
+        note,
+      });
+      expect(text).toContain(`*${note}*`);
+      expect(statisticsSent()).toEqual(['observationNormals', 'observationIntervals']);
+    },
+  );
+
   it('reports a Statistics API 429 as unavailable with its wait, sending the normals once', async () => {
     water.route(
       ...readingRoutes('01646500', '00060'),
@@ -827,7 +866,7 @@ describe('#20: a statistics failure keeps the reading', () => {
       historicalContextStatus: 'unavailable',
     });
     expect(structured.note).toBe(
-      "Historical percentile context could not be retrieved — the statistics service call failed. USGS Water Data Statistics API rate limit reached (OVER_RATE_LIMIT). The limit is 4000 requests per hour per IP address without an API key. Retry after 3600 s. This is an upstream failure, not a statement about the site's record; call again later for the ranking.",
+      'observationNormals read failed. USGS Water Data Statistics API rate limit reached (OVER_RATE_LIMIT). The limit is 4000 requests per hour per IP address without an API key. Retry after 3600 s.',
     );
     expect(text).toContain('**Current value:** 1940 ft3/s [P]');
     expect(text).toContain('**Historical context status:** unavailable');
@@ -844,7 +883,7 @@ describe('#20: a statistics failure keeps the reading', () => {
       ...readingRoutes('01646500', '00060'),
       dailyMeansRoute('01646500', '00060', () => jsonResponse(truncated)),
     );
-    const { result, structured } = await conditions('01646500', '00060');
+    const { result, structured, text } = await conditions('01646500', '00060');
 
     expect(result.isError).toBeFalsy();
     expect(structured).toMatchObject({
@@ -854,8 +893,9 @@ describe('#20: a statistics failure keeps the reading', () => {
       historicalContextStatus: 'unavailable',
     });
     expect(structured.note).toBe(
-      "Historical percentile context could not be retrieved — the statistics service call failed. USGS Water Data OGC API sent a response that is not JSON (water_get_conditions). This is an upstream failure, not a statement about the site's record; call again later for the ranking.",
+      'Daily time-series-metadata read failed. USGS Water Data OGC API sent a response that is not JSON (water_get_conditions).',
     );
+    expect(text).toContain(`*${structured.note}*`);
     // A complete body that does not parse fails at once: read once, never re-sent.
     expect(sent().filter((name) => name === 'time-series-metadata Daily')).toHaveLength(1);
     expect(statisticsSent()).toEqual([]);

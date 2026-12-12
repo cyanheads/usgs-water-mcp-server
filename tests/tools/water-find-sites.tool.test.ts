@@ -24,7 +24,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { waterFindSites } from '@/mcp-server/tools/definitions/water-find-sites.tool.js';
 import type { DiscoveredSite } from '@/services/waterdata/site-discovery.js';
-import { textContent } from '../helpers/content-block.js';
+import { allText, textContent } from '../helpers/content-block.js';
 import { captureError, contractError, declaredRecovery } from '../helpers/error-contract.js';
 import { createWaterDataFake, type WaterDataFake } from '../helpers/water-data-fake.js';
 
@@ -242,7 +242,7 @@ describe('waterFindSites', () => {
     mockFindSites.mockResolvedValue([]);
     const result = await runToolContract(waterFindSites, { bbox: '-160.0,5.0,-159.9,5.1' });
     const hint =
-      'Broaden the bounding box, widen or drop observedWithin, remove parameterCd, hasDataTypeCd, or siteType filters, or try a different state/HUC.';
+      'Check that bbox uses longitude first (west,south,east,north). Broaden the bounding box, widen or drop observedWithin, remove parameterCd, hasDataTypeCd, or siteType filters, or try a different state/HUC.';
     expect(result.structuredContent).toMatchObject({ error: { data: { recovery: { hint } } } });
     expect(textContent(result.content[0])).toContain(hint);
   });
@@ -1358,6 +1358,44 @@ describe('waterFindSites', () => {
     it('rejects a bbox without exactly four decimal numbers', () => {
       expect(() => waterFindSites.input.parse({ bbox: '-77.5,38.5,-76.5' })).toThrow();
       expect(() => waterFindSites.input.parse({ bbox: '-77.5,38.5,-76.5,39.5,1' })).toThrow();
+    });
+
+    it.each([
+      '-180,-90,180,90',
+      '180,90,-180,90',
+      '170,-0.00,-175,0',
+      '41.75,-84.25,42.05,-83.85',
+      '-097.94,30.24,-97.78,30.36',
+    ])('forwards a valid bbox unchanged (%s)', async (bbox) => {
+      mockFindSites.mockResolvedValue(MOCK_SITES);
+      const result = await runToolContract(waterFindSites, { bbox });
+      expect(result.structuredContent).toMatchObject({ filters: { bbox }, total: 1 });
+      expect(allText(result.content)).toContain(`bbox=${bbox}`);
+      expect(mockFindSites.mock.calls[0]?.[0].bbox).toBe(bbox);
+    });
+
+    it.each([
+      ['-181,30,-97,31', 'west=-181'],
+      ['180.000000000000001,0,180,1', 'west=180.000000000000001'],
+      ['-97,30,181,31', 'east=181'],
+      ['-97,30,-180.1,31', 'east=-180.1'],
+      ['30.24,-97.94,30.36,-97.78', 'south=-97.94', 'north=-97.78'],
+      ['1,91,2,90', 'south=91'],
+      ['1,10,2,90.000000000000001', 'north=90.000000000000001'],
+      ['1,-90,2,-91', 'north=-91'],
+      ['-97,30.36,-96,30.24', 'south=30.36', 'north=30.24'],
+      ['1,-1.1,2,-1.10000000000000001', 'south=-1.1', 'north=-1.10000000000000001'],
+    ])('rejects impossible coordinates before I/O (%s)', async (bbox, ...values) => {
+      mockFindSites.mockResolvedValue(MOCK_SITES);
+      const result = await runToolContract(waterFindSites, { bbox });
+      expect(mockFindSites).not.toHaveBeenCalled();
+      expect(result.structuredContent).toMatchObject({
+        error: { data: { reason: 'invalid_arguments' } },
+      });
+      for (const detail of ['west,south,east,north', ...values]) {
+        expect(JSON.stringify(result.structuredContent)).toContain(detail);
+        expect(allText(result.content)).toContain(detail);
+      }
     });
 
     it('accepts a well-formed bbox', () => {

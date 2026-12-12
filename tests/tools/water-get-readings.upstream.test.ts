@@ -535,11 +535,15 @@ describe('water_get_readings over captured Water Data responses', () => {
       expect(water.requests).toHaveLength(4);
     });
 
-    it('rejects a malformed site number before any request', async () => {
-      const { result } = await readings({ sites: ['1646500'] });
-      expect(result.isError).toBe(true);
-      expect(water.requests).toHaveLength(0);
-    });
+    it.each(['164650', '1646500x', '0123456789123456'])(
+      'rejects %s before any request',
+      async (site) => {
+        const { result, text } = await readings({ sites: [site] });
+        expect(result.isError).toBe(true);
+        expect(text).toContain('invalid_arguments');
+        expect(water.requests).toHaveLength(0);
+      },
+    );
   });
 
   describe('site lists past 100 (#61)', () => {
@@ -552,6 +556,34 @@ describe('water_get_readings over captured Water Data responses', () => {
       sentTo('monitoring-locations').flatMap(
         (r) => r.url.searchParams.get('monitoring_location_number')?.split(',') ?? [],
       );
+
+    it('reads canonical sites and discloses missing and deferred conversions once', async () => {
+      water.route(...upstream());
+      const sites = [
+        '1646500',
+        '01646500',
+        '9999999',
+        ...absent(98),
+        '1646500',
+        '1234567',
+        '01234567',
+      ];
+      const { result, text } = await readings({ sites, parameterCd: ['00060'] });
+      const read = ['01646500', '09999999', ...absent(98)];
+      expect(numbersAsked()).toEqual(read);
+      expect(result.structuredContent).toMatchObject({
+        query: { sites: read },
+        readings: [{ siteNumber: '01646500' }],
+        missingSites: read.slice(1),
+        deferredSites: ['01234567'],
+      });
+      for (const conversion of ['1646500 → 01646500', '9999999 → 09999999', '1234567 → 01234567']) {
+        expect(text.split(conversion)).toHaveLength(2);
+        expect(result.structuredContent).toMatchObject({
+          notice: expect.stringContaining(conversion),
+        });
+      }
+    });
 
     /** Each request from index `from` on as path plus sorted query, sorted. */
     const requestsSent = (from = 0) =>

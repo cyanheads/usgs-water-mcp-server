@@ -6,6 +6,8 @@
  * @module services/waterdata/site-batch
  */
 
+import { canonicalSiteNumber, sitePaddingNotice } from './input-schemas.js';
+
 /** Distinct sites one call reads: the resolver and readings batches each take 100 per request. */
 export const SITE_BATCH_SIZE = 100;
 
@@ -16,6 +18,8 @@ export const SITE_LIST_MAX = 500;
 export interface SiteBatch {
   /** Sites not read in this call, each once, for the caller to resubmit. */
   deferred: string[];
+  /** Conversions across the complete input, including deferred sites. */
+  notice: string | undefined;
   /** Sites this call reads, at most {@link SITE_BATCH_SIZE}. */
   read: string[];
 }
@@ -25,8 +29,12 @@ export interface SiteBatch {
  * repeated number counts once, at its first position.
  */
 export function splitSiteBatch(sites: readonly string[]): SiteBatch {
-  const distinct = [...new Set(sites)];
-  return { read: distinct.slice(0, SITE_BATCH_SIZE), deferred: distinct.slice(SITE_BATCH_SIZE) };
+  const distinct = [...new Set(sites.map(canonicalSiteNumber))];
+  return {
+    read: distinct.slice(0, SITE_BATCH_SIZE),
+    deferred: distinct.slice(SITE_BATCH_SIZE),
+    notice: sitePaddingNotice(sites),
+  };
 }
 
 /** The `content[]` line naming deferred sites, or `undefined` when none were deferred. */

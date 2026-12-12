@@ -3,8 +3,7 @@
  * forwards a value into a USGS Water Data query, so a malformed value is rejected at the edge
  * before any request is sent.
  *
- * Each export is a bare, undescribed schema — attach tool-specific guidance with `.describe()` at
- * the definition site (`.describe()` clones, so the shared base is never mutated). The `.regex()`
+ * Attach tool-specific guidance with `.describe()` at the definition site. The `.regex()`
  * constraints also serialize into each tool's advertised JSON Schema as `pattern`, so a calling
  * model sees the format rule rather than only reading it in prose.
  * @module services/waterdata/input-schemas
@@ -12,13 +11,38 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 
-/** USGS site number — 8–15 digits, zero-padded (e.g. "01646500"). */
+/** Keep the supplied spelling until the handler can report any conversion. */
 export const SiteNumberSchema = z
   .string()
   .regex(
-    /^\d{8,15}$/,
-    'Site number must be 8–15 digits (e.g. "01646500"). Use water_find_sites to discover valid site numbers.',
+    /^\d{7,15}$/,
+    'Site number must be 7–15 digits (e.g. "01646500"). Use water_find_sites to discover valid site numbers.',
+  )
+  .describe(
+    'USGS site number from water_find_sites (7–15 digits). Seven digits get one leading zero before lookup (1646500 → 01646500).',
   );
+
+/** Conversion details are absent for callers already using canonical numbers. */
+export const SitePaddingNoticeSchema = z
+  .string()
+  .optional()
+  .describe('Site numbers given a leading zero.');
+
+/** Apply only to validated site numbers. */
+export function canonicalSiteNumber(site: string): string {
+  return site.padStart(8, '0');
+}
+
+/** Report only short spellings, even if a canonical spelling came first. */
+export function sitePaddingNotice(sites: readonly string[]): string | undefined {
+  const conversions = new Set<string>();
+  for (const site of sites) {
+    const canonical = canonicalSiteNumber(site);
+    if (site !== canonical) conversions.add(`${site} → ${canonical}`);
+  }
+  if (!conversions.size) return;
+  return `Added a leading zero (${[...conversions].join(', ')}).`;
+}
 
 /** A single 5-digit USGS parameter code (e.g. "00060"). */
 export const ParameterCdSchema = z
@@ -72,10 +96,50 @@ export const StateCdSchema = z
   .string()
   .regex(/^[A-Za-z]{2}$/, 'stateCd must be a 2-letter state or territory postal code (e.g. "VA").');
 
-/** Bounding box — four comma-separated decimal degrees ordered "west,south,east,north". */
+/**
+ * Compare decimal coordinates exactly. Rounding the whole string to a double would accept
+ * 90.000000000000001 as 90 and can collapse inverted latitude bounds into equal values.
+ */
+function greaterDegrees(left: string, right: string): boolean {
+  const negative = left.startsWith('-');
+  if (negative !== right.startsWith('-')) {
+    return !negative && (/[1-9]/.test(left) || /[1-9]/.test(right));
+  }
+  const [a, fractionA = ''] = left.split('.');
+  const [b, fractionB = ''] = right.split('.');
+  if (Number(a) !== Number(b)) return Number(a) > Number(b);
+  const width = Math.max(fractionA.length, fractionB.length);
+  const first = fractionA.padEnd(width, '0');
+  const second = fractionB.padEnd(width, '0');
+  return negative ? first < second : first > second;
+}
+
+/** Longitudes can cross the antimeridian, so only the latitudes must be ordered. */
 export const BboxSchema = z
   .string()
-  .regex(
-    /^-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}$/,
-    'bbox must be 4 comma-separated decimal numbers as "west,south,east,north" (e.g. "-77.5,38.5,-76.5,39.5").',
-  );
+  .regex(/^-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}$/, {
+    error:
+      'bbox must be 4 comma-separated decimal numbers as "west,south,east,north" (e.g. "-77.5,38.5,-76.5,39.5").',
+    abort: true,
+  })
+  .superRefine((bbox, ctx) => {
+    // The syntax check aborts unless all four decimal tokens are present.
+    const [west, south, east, north] = bbox.split(',') as [string, string, string, string];
+    const problems: string[] = [];
+    for (const [axis, value] of Object.entries({ west, south, east, north })) {
+      const limit = axis === 'west' || axis === 'east' ? '180' : '90';
+      const magnitude = value.replace(/^-/, '');
+      if (greaterDegrees(magnitude, limit)) {
+        problems.push(`${axis}=${value} is outside [-${limit}, ${limit}]`);
+      }
+    }
+    if (!problems.length && greaterDegrees(south, north)) {
+      problems.push(`south=${south} exceeds north=${north}`);
+    }
+    if (problems.length) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Use longitude first (west,south,east,north). ${problems.join('. ')}.`,
+      });
+    }
+  });

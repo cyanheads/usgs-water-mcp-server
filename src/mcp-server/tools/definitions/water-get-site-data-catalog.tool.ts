@@ -5,12 +5,19 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeHtml } from '@cyanheads/mcp-ts-core/utils';
-import { ParameterCdSchema, SiteNumberSchema } from '@/services/waterdata/input-schemas.js';
+import {
+  canonicalSiteNumber,
+  ParameterCdSchema,
+  SiteNumberSchema,
+  SitePaddingNoticeSchema,
+  sitePaddingNotice,
+} from '@/services/waterdata/input-schemas.js';
 import { getSiteDataCatalog } from '@/services/waterdata/site-data-catalog.js';
 
 /** Escape Markdown syntax without changing values; entities preserve embedded line breaks. */
-function scalar(value: string | null): string {
+function scalar(value: string | boolean | null): string {
   if (value === null) return '`null`';
+  if (typeof value === 'boolean') return String(value);
   if (value === '') return '`""`';
   let text = escapeHtml(value).replaceAll('\\', '\\\\');
   for (const punctuation of ['`', '*', '_', '[', ']'])
@@ -25,9 +32,7 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
     'Discover a USGS site’s parameters, sensors, statistics, and UTC record bounds before calling water_get_series. Find site numbers with water_find_sites. Each row is a distinct series; metadata bounds may contain gaps and lag observations. For water_get_series, take YYYY-MM-DD from beginDate/endDate, pass the row’s seriesType, pass statCd only for daily rows, and pass a row’s timeSeriesId as methodId to request that exact series (water_get_readings and water_get_series report the same ID as methodId). Field-measurement series (hand-measured values, such as the levels of a well with no continuous sensor) list as seriesType "field" and annual-peak series as "peak". Rows with null seriesType are other computations, such as a water-year mean or maximum, and cannot be requested with water_get_series. Follow nextCursor with the same filters and limit until null.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    site: SiteNumberSchema.describe(
-      'USGS site number (8–15 digits), from water_find_sites; e.g. "01646500".',
-    ),
+    site: SiteNumberSchema,
     parameterCd: z
       .preprocess((value) => (value === '' ? undefined : value), ParameterCdSchema.optional())
       .describe('Optional 5-digit parameter code from water_list_parameters, e.g. "00060".'),
@@ -70,6 +75,12 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
               ),
             parameterCd: z.string().describe('USGS parameter code for this series.'),
             parameterName: z.string().nullable().describe('Upstream parameter name, or null.'),
+            primary: z
+              .boolean()
+              .nullable()
+              .describe(
+                'True for a USGS primary series, false for a non-primary series, null for field measurements or an absent or unrecognized flag. USGS retains provisional non-primary data for 120 days, so beginDate can reflect retention.',
+              ),
             unit: z
               .string()
               .nullable()
@@ -134,6 +145,7 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
       .nullable()
       .describe('Continuation for the same filters and limit, or null when no next page exists.'),
   }),
+  enrichment: { notice: SitePaddingNoticeSchema },
   errors: [
     {
       reason: 'not_found',
@@ -168,14 +180,9 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
     },
   ],
   handler(input, ctx) {
-    return getSiteDataCatalog(
-      {
-        ...input,
-        parameterCd: input.parameterCd,
-        seriesType: input.seriesType,
-      },
-      ctx,
-    );
+    const notice = sitePaddingNotice([input.site]);
+    if (notice) ctx.enrich.notice(notice);
+    return getSiteDataCatalog({ ...input, site: canonicalSiteNumber(input.site) }, ctx);
   },
   format(result) {
     const lines = [

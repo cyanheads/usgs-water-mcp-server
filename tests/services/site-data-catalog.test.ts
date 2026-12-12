@@ -144,13 +144,51 @@ async function success(args: {
   const formatted = text(result.content);
   for (const key of ['siteNumber', 'siteName', 'nextCursor'])
     expect(formatted).toContain(`**${key}:**`);
-  for (const row of (result.structuredContent as SiteDataCatalog).series) {
+  const sections = formatted.split('### Series ');
+  for (const [index, row] of (result.structuredContent as SiteDataCatalog).series.entries()) {
     for (const key of Object.keys(row)) expect(formatted).toContain(`**${key}:**`);
+    expect(sections[index + 1]).toContain(
+      `- **primary:** ${row.primary === null ? '`null`' : row.primary}`,
+    );
   }
   return result.structuredContent as SiteDataCatalog;
 }
 
 describe('site-series catalog', () => {
+  it('resumes across either spelling, including an empty final page', async () => {
+    serve((url) => {
+      const offset = url.searchParams.get('offset');
+      return offset === null ? page1 : offset === '1' ? page2 : empty;
+    });
+    const args = { ...input, site: '1646500', seriesType: 'daily' as const };
+    const first = await success(args);
+    expect(first).toMatchObject({
+      siteNumber: '01646500',
+      notice: expect.stringContaining('1646500 → 01646500'),
+    });
+    if (!first.nextCursor) throw new Error('Expected first continuation');
+    const changed = await runToolContract(tool, {
+      ...args,
+      site: '1648000',
+      cursor: first.nextCursor,
+    });
+    expect(changed.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_cursor' } },
+    });
+    expect(text(changed.content)).toContain('original filters');
+    const second = await success({ ...args, site: '01646500', cursor: first.nextCursor });
+    expect(second).not.toHaveProperty('notice');
+    if (!second.nextCursor) throw new Error('Expected second continuation');
+    const third = await runToolContract(tool, { ...args, cursor: second.nextCursor });
+    expect(third.structuredContent).toMatchObject({
+      series: [],
+      nextCursor: null,
+      notice: expect.stringContaining('1646500 → 01646500'),
+    });
+    expect(text(third.content).split('1646500 → 01646500')).toHaveLength(2);
+    expect(water.requests).toHaveLength(4);
+  });
+
   it('retains captured sensors, statistics, UTC bounds and sparse values on both surfaces', async () => {
     serve(() => ({ features: [...page1.features, ...page2.features], links: [] }));
     const result = await success({ site: '01646500' });
@@ -706,6 +744,58 @@ describe('field and peak series in the catalog', () => {
 
   const encode = (cursor: unknown) => Buffer.from(JSON.stringify(cursor)).toString('base64url');
 
+  it('preserves sensor bounds and row order across metadata pages and the field collection', async () => {
+    const sensor = {
+      id: 'bubbler',
+      properties: {
+        parameter_code: '00065',
+        computation_period_identifier: 'Points',
+        computation_identifier: 'Instantaneous',
+        primary: null,
+        begin: '2026-08-10T00:00:00+00:00',
+        end: '2026-12-12T08:15:00+00:00',
+      },
+    };
+    serve(
+      (url) =>
+        url.searchParams.has('offset')
+          ? ogcPage([
+              { id: 'missing', properties: { parameter_code: '00065' } },
+              { id: 'unknown', properties: { parameter_code: '00065', primary: 'NewFlag' } },
+            ])
+          : {
+              features: [
+                sensor,
+                { id: 'peak', properties: { parameter_code: '00065', primary: 'Primary' } },
+              ],
+              links: [next('time-series-metadata')],
+            },
+      () => ogcPage(fieldRows(1)),
+    );
+    const args = { site: '01646500', limit: 2 };
+    const first = await success(args);
+    expect(first.series).toMatchObject([
+      {
+        timeSeriesId: 'bubbler',
+        seriesType: 'instantaneous',
+        primary: false,
+        beginDate: '2026-08-10T00:00:00+00:00',
+        endDate: '2026-12-12T08:15:00+00:00',
+      },
+      { timeSeriesId: 'peak', primary: true },
+    ]);
+    if (!first.nextCursor) throw new Error('Expected a second time-series page');
+    const second = await success({ ...args, cursor: first.nextCursor });
+    expect(second.series).toMatchObject([
+      { timeSeriesId: 'missing', primary: null },
+      { timeSeriesId: 'unknown', primary: null },
+    ]);
+    if (!second.nextCursor) throw new Error('Expected a field page');
+    const last = await success({ ...args, cursor: second.nextCursor });
+    expect(last.series).toMatchObject([{ readingType: 'ReferencePrimary', primary: null }]);
+    expect(last.nextCursor).toBeNull();
+  });
+
   it('lists the well’s three field series after its time series, as seriesType "field"', async () => {
     serve(
       () => captured('time-series-metadata-400954074302001.json'),
@@ -719,6 +809,7 @@ describe('field and peak series in the catalog', () => {
       timeSeriesId: '4270d483-4184-4046-9d76-67ee60ca7a35',
       parameterCd: '72019',
       parameterName: 'Water level, depth LSD',
+      primary: null,
       unit: null,
       statCd: null,
       beginDate: '2000-09-08T12:00:00+00:00',
@@ -775,6 +866,7 @@ describe('field and peak series in the catalog', () => {
       () => captured('field-measurements-metadata-01646500.json'),
     );
     const result = await read({ parameterCd: '00060' });
+    expect(result.series.slice(0, 3).map((row) => row.primary)).toEqual([true, true, true]);
     const rows = result.series.map((row) => [row.timeSeriesId, row.computation, row.seriesType]);
     expect(rows).toEqual([
       ['2cf409b0d9694c01828f5d4ff14586a5', 'Mean', 'daily'],

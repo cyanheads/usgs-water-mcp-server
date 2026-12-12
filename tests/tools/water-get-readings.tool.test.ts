@@ -692,6 +692,30 @@ describe('waterGetReadings', () => {
     Array.from({ length: count }, (_, i) => siteNo(from + i));
 
   describe('site lists past 100 (#61)', () => {
+    it.each([500, 501])(
+      'checks the raw count before collapsing %i mixed spellings',
+      async (count) => {
+        mockGetReadings.mockResolvedValue(MOCK_SERIES);
+        const sites = Array.from({ length: count }, (_, i) => (i % 2 ? '01646500' : '1646500'));
+        const result = await runToolContract(waterGetReadings, { sites });
+        if (count === 500) {
+          expect(mockGetReadings.mock.calls[0]?.[0].sites).toEqual(['01646500']);
+          expect(result.structuredContent).toMatchObject({
+            missingSites: [],
+            deferredSites: [],
+            query: { sites: ['01646500'] },
+          });
+          expect(allText(result.content).split('1646500 → 01646500')).toHaveLength(2);
+        } else {
+          expect(mockGetReadings).not.toHaveBeenCalled();
+          expect(result.structuredContent).toMatchObject({
+            error: { code: JsonRpcErrorCode.InvalidParams },
+          });
+          expect(allText(result.content)).toContain('<=500');
+        }
+      },
+    );
+
     it('reads every site of a 100-site call and defers none (characterization)', async () => {
       const sites = siteRange(0, SITES_READ);
       const { structured, text } = await readings(
@@ -860,8 +884,8 @@ describe('waterGetReadings', () => {
       expect(() => waterGetReadings.input.parse({ sites: ['BADSITE'] })).toThrow();
     });
 
-    it('rejects a site number outside 8–15 digits', () => {
-      expect(() => waterGetReadings.input.parse({ sites: ['1646500'] })).toThrow();
+    it('rejects a site number outside 7–15 digits', () => {
+      expect(() => waterGetReadings.input.parse({ sites: ['164650'] })).toThrow();
       expect(() => waterGetReadings.input.parse({ sites: ['0164650012345678'] })).toThrow();
     });
 

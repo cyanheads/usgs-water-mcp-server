@@ -7,7 +7,7 @@
 
 import { resource, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { SiteNumberSchema } from '@/services/waterdata/input-schemas.js';
+import { canonicalSiteNumber, SiteNumberSchema } from '@/services/waterdata/input-schemas.js';
 import { getSite } from '@/services/waterdata/site-discovery.js';
 import { startRequest } from '@/services/waterdata/water-data-client.js';
 import { classifyWaterDataFailure } from '@/services/waterdata/water-data-errors.js';
@@ -15,10 +15,10 @@ import { classifyWaterDataFailure } from '@/services/waterdata/water-data-errors
 export const waterSiteResource = resource('usgs-water://site/{siteId}', {
   name: 'usgs-water-site',
   description:
-    'Site metadata for a USGS monitoring site, any agency: name, coordinates, type, HUC watershed code, state, county, drainage area, and altitude. Use water_find_sites to discover site numbers.',
+    'Site metadata for a USGS monitoring site, any agency: name, coordinates, type, HUC watershed code, state, county, drainage area, and altitude. Use water_find_sites to discover site numbers (7–15 digits). Seven digits get one leading zero before lookup.',
   mimeType: 'application/json',
   params: z.object({
-    siteId: SiteNumberSchema.describe('USGS site number (8–15 digits, e.g. "01646500").'),
+    siteId: SiteNumberSchema,
   }),
 
   errors: [
@@ -32,7 +32,7 @@ export const waterSiteResource = resource('usgs-water://site/{siteId}', {
     {
       reason: 'invalid_request',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The USGS Water Data API refused the query. The 8–15 digit format is validated at the resource edge, so this surfaces a well-formed value the API still refused.',
+      when: 'The USGS Water Data API refused the query. The 7–15 digit format is validated at the resource edge, so this surfaces a well-formed value the API still refused.',
       recovery:
         "Read the API's message in this error, then check the site number with water_get_site_data_catalog.",
       thrownBy: 'service',
@@ -57,11 +57,12 @@ export const waterSiteResource = resource('usgs-water://site/{siteId}', {
   ],
 
   async handler(params, ctx) {
-    ctx.log.info('Fetching site metadata', { siteId: params.siteId });
+    const siteId = canonicalSiteNumber(params.siteId);
+    ctx.log.info('Fetching site metadata', { siteId });
 
     let site: Awaited<ReturnType<typeof getSite>>;
     try {
-      site = await getSite(params.siteId, startRequest(ctx, 'getSite'));
+      site = await getSite(siteId, startRequest(ctx, 'getSite'));
     } catch (error: unknown) {
       if (ctx.signal?.aborted) throw error;
       // Rate limits and a rejected USGS_API_KEY classify to null and pass through with their own
@@ -77,8 +78,8 @@ export const waterSiteResource = resource('usgs-water://site/{siteId}', {
     }
 
     if (!site) {
-      throw ctx.fail('not_found', `Site ${params.siteId} not found.`, {
-        siteId: params.siteId,
+      throw ctx.fail('not_found', `Site ${siteId} not found.`, {
+        siteId,
         ...ctx.recoveryFor('not_found'),
       });
     }

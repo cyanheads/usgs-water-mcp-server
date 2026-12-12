@@ -53,6 +53,7 @@ const SeriesSchema = z.object({
     parameter_code: z.string(),
     parameter_name: NullableText,
     unit_of_measure: NullableText,
+    primary: z.unknown().optional(),
     statistic_id: NullableText,
     begin: NullableText,
     end: NullableText,
@@ -94,6 +95,8 @@ export interface SiteCatalogSeries {
   endDate: string | null;
   parameterCd: string;
   parameterName: string | null;
+  /** Only an explicit null in time-series metadata establishes non-primary status. */
+  primary: boolean | null;
   /** A field series' reading type (`ReferencePrimary`, `MeanGageHeight`, `Discharge`); null on the others. */
   readingType: string | null;
   /** The `water_get_series` type that reads the series; null for a computation it does not read. */
@@ -184,6 +187,7 @@ function timeSeriesRow({ id, properties: p }: z.infer<typeof SeriesSchema>): Sit
     parameterCd: p.parameter_code,
     parameterName: p.parameter_name ?? null,
     unit: p.unit_of_measure ?? null,
+    primary: p.primary === 'Primary' ? true : p.primary === null ? false : null,
     statCd: p.statistic_id ?? null,
     beginDate: p.begin ?? null,
     endDate: p.end ?? null,
@@ -202,6 +206,7 @@ function fieldRow({ id, properties: p }: z.infer<typeof FieldSeriesSchema>): Sit
     parameterCd: p.parameter_code,
     parameterName: p.parameter_name ?? null,
     unit: null,
+    primary: null,
     statCd: null,
     beginDate: p.begin ?? null,
     endDate: p.end ?? null,

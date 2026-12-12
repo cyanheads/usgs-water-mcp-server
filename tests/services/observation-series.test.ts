@@ -128,6 +128,10 @@ describe('qualifier codes', () => {
     expect(codesFor(['ICE'], status)).toEqual([code, 'Ice']);
   });
 
+  it('keeps approval, estimation and revision together in USGS order', () => {
+    expect(codesFor(['ESTIMATED', 'REVISED'], 'Approved')).toEqual(['A', 'e', 'R']);
+  });
+
   it('writes no approval code when the row has none', () => {
     expect(codesFor(['ICE'], null)).toEqual(['Ice']);
     expect(codesFor([], null)).toEqual([]);

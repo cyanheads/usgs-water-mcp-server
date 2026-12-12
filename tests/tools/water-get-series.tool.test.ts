@@ -27,7 +27,7 @@ import type {
   PeakSeries,
   PeakValueRecord,
 } from '@/services/waterdata/types.js';
-import { textContent } from '../helpers/content-block.js';
+import { allText, textContent } from '../helpers/content-block.js';
 import { captureError, contractError, declaredRecovery } from '../helpers/error-contract.js';
 import { createWaterDataFake, type WaterDataFake } from '../helpers/water-data-fake.js';
 
@@ -1474,7 +1474,145 @@ describe('waterGetSeries', () => {
     });
   });
 
+  describe('daily selection notice (#69)', () => {
+    const median = {
+      statCd: '00008',
+      statName: 'Median',
+      methodId: 'f2526503cdd64e93a115795681927ed1',
+    };
+
+    it.each([
+      { statCd: '00003' },
+      { methodId: DISCHARGE_MEAN_ID },
+      { seriesType: 'instantaneous' as const },
+    ])('skips explicit selections and non-daily requests (%j)', async (selectors) => {
+      mockGetSeries.mockResolvedValue([makeSeries(3), makeSeries(6, median)]);
+      const result = await runToolContract(waterGetSeries, { ...SPILLING_INPUT, ...selectors });
+      expect(result.structuredContent).toMatchObject({ totalRecords: 3 });
+      expect(result.structuredContent).not.toHaveProperty('notice');
+      expect(allText(result.content)).not.toContain('Default daily');
+    });
+
+    it('skips ties, shorter series and alternatives without exact selectors', async () => {
+      mockGetSeries.mockResolvedValue([
+        makeSeries(6),
+        makeSeries(6, median),
+        makeSeries(5, { statCd: '00002', statName: 'Minimum', methodId: '22' }),
+        makeSeries(7, { statCd: '', statName: null, methodId: '99' }),
+        makeSeries(8, { ...median, methodId: null }),
+      ]);
+      const result = await runToolContract(waterGetSeries, SPILLING_INPUT);
+      expect(result.structuredContent).toMatchObject({ totalRecords: 6 });
+      expect(result.structuredContent).not.toHaveProperty('notice');
+      expect(allText(result.content)).not.toContain('Default daily');
+    });
+
+    it('does not infer a different statistic when the selected code is unknown', async () => {
+      mockGetSeries.mockResolvedValue([
+        makeSeries(1, { statCd: '', statName: null }),
+        makeSeries(2, median),
+      ]);
+      const result = await runToolContract(waterGetSeries, SPILLING_INPUT);
+      expect(result.structuredContent).toMatchObject({ totalRecords: 1 });
+      expect(result.structuredContent).not.toHaveProperty('notice');
+      expect(allText(result.content)).not.toContain('Default daily');
+    });
+
+    it('reports a single selected record alongside an unused canvas', async () => {
+      mockGetSeries.mockResolvedValue([makeSeries(1), makeSeries(2, median)]);
+      const result = await runToolContract(waterGetSeries, {
+        ...SPILLING_INPUT,
+        canvas_id: 'canvas0001',
+      });
+      expect(result.structuredContent).toMatchObject({
+        notice: expect.stringContaining('Mean (statCd 00003) has 1 record in this range.'),
+      });
+      expect(allText(result.content)).toContain('nothing was staged on canvas "canvas0001"');
+    });
+
+    it('counts no-data rows even when the last record is missing and the mean is absent', async () => {
+      const min = makeSeries(1, { statCd: '00002', statName: 'Minimum', methodId: '22' });
+      const alternative = makeSeries(2, { ...median, statName: null });
+      const missing = { dateTime: '2024-01-04T00:00:00.000', value: '', qualifiers: ['P'] };
+      min.values.push(missing);
+      alternative.values.push(missing);
+      mockGetSeries.mockResolvedValue([min, alternative]);
+      const result = await runToolContract(waterGetSeries, SPILLING_INPUT);
+      expect(result.structuredContent).toMatchObject({
+        notice: expect.stringContaining('Minimum (statCd 00002) has 2 records'),
+      });
+      expect(allText(result.content)).toContain('2024-01-04. unnamed (statCd 00008) has 3 records');
+    });
+
+    it.each([
+      { count: 500, canvas: true, spilled: false, preview: 500, advice: 'nothing was staged' },
+      { count: 501, canvas: true, spilled: false, preview: 501, advice: 'nothing was staged' },
+      { count: 501, canvas: true, spilled: true, preview: 5, advice: 'Staged all 501 records' },
+      { count: 501, canvas: false, spilled: false, preview: 500, advice: 'most recent 500 of 501' },
+    ])(
+      'combines full counts with canvas advice (%j)',
+      async ({ count, canvas, spilled, preview, advice }) => {
+        const mean = makeSeries(count);
+        const alternative = makeSeries(600, median);
+        for (const s of [mean, alternative]) {
+          s.values.forEach((v, i) => {
+            v.dateTime = new Date(Date.UTC(2023, 0, 1 + i)).toISOString().slice(0, -1);
+          });
+        }
+        mockGetSeries.mockResolvedValue([mean, alternative]);
+        if (canvas) {
+          stageCanvas();
+          mockSpill(preview, { spilled });
+        }
+        const result = await runToolContract(waterGetSeries, {
+          ...SPILLING_INPUT,
+          canvas_id: 'canvas0001',
+        });
+        expect(result.structuredContent).toMatchObject({
+          totalRecords: count,
+          truncated: preview < count,
+          otherSeries: [{ statCd: '00008', recordCount: 600 }],
+        });
+        const { notice, values } = result.structuredContent as {
+          notice: string;
+          values: unknown[];
+        };
+        expect(values).toHaveLength(preview);
+        expect(notice).toContain(`Mean (statCd 00003) has ${count} records`);
+        expect(notice).toContain('Median (statCd 00008) has 600 records');
+        expect(notice).toContain(advice);
+        expect(notice).toContain('canvas0001');
+        expect(allText(result.content).split('\n')).toContain(`> ${notice}`);
+        if (spilled) {
+          expect(spilledRows()).toHaveLength(501);
+          expect(spilledRows().at(-1)).toMatchObject({
+            stat_cd: '00003',
+            method_id: DISCHARGE_MEAN_ID,
+          });
+        }
+      },
+    );
+  });
+
   describe('canvas handoff notice (#34)', () => {
+    it('stages and echoes the canonical site and keeps both notices', async () => {
+      mockGetSeries.mockResolvedValue([makeSeries(600)]);
+      stageCanvas();
+      mockSpill(5);
+      const result = await runToolContract(waterGetSeries, { ...SPILLING_INPUT, site: '1646500' });
+      expect(mockGetSeries.mock.calls[0]?.[0].site).toBe('01646500');
+      expect(result.structuredContent).toMatchObject({
+        siteNumber: '01646500',
+        query: { site: '01646500' },
+        table_name: 'water_series_01646500_00060_dv_20230101_20241231',
+        notice: expect.stringContaining('1646500 → 01646500'),
+      });
+      const text = allText(result.content);
+      expect(text).toContain('site=01646500');
+      expect(text.split('1646500 → 01646500')).toHaveLength(2);
+      expect(text).toContain('Staged all 600 records');
+    });
+
     it('names water_dataframe_describe before water_dataframe_query and carries the table name', async () => {
       mockGetSeries.mockResolvedValue([makeSeries(600)]);
       stageCanvas();

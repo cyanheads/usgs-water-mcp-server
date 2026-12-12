@@ -781,7 +781,7 @@ describe('water_get_series over captured Water Data responses', () => {
      * statistics and methods. A block marked `missing` holds no value on any day, provisional and
      * qualified DISCONTINUED, the way the upstream reports a discontinued sensor.
      */
-    describe('default selection over series that hold no measured value', () => {
+    describe('daily selection across statistics and methods', () => {
       type Block = { id: number; missing?: boolean; records: number; statCd: string };
 
       /** A synthetic 32-hex time-series ID. */
@@ -819,6 +819,44 @@ describe('water_get_series over captured Water Data responses', () => {
           statisticCodesRoute(),
         );
       }
+
+      it('keeps a shorter measured mean and lists each alternative separately', async () => {
+        routeBlocks([
+          { id: 1, statCd: '00003', records: 3 },
+          { id: 2, statCd: '00001', records: 6 },
+          { id: 3, statCd: '00001', records: 4 },
+        ]);
+        const { structured, text } = await series(DISCHARGE_2024);
+        expect(structured).toMatchObject({
+          statCd: '00003',
+          methodId: tsid(1),
+          totalRecords: 3,
+          truncated: false,
+          otherSeries: [
+            { methodId: tsid(2), recordCount: 6 },
+            { methodId: tsid(3), recordCount: 4 },
+          ],
+        });
+        expect(text).toContain('**Statistic:** Mean (statCd 00003)');
+        expect(text).toContain(`(methodId ${tsid(2)}), 6 records`);
+      });
+
+      it.each([{}, { statCd: ' ', methodId: '' }])(
+        'names the first longest measured alternative on both surfaces for %j',
+        async (selectors) => {
+          routeBlocks([
+            { id: 1, statCd: '00003', records: 3 },
+            { id: 2, statCd: '00001', records: 5 },
+            { id: 3, statCd: '00001', records: 6 },
+            { id: 4, statCd: '00002', records: 6 },
+            { id: 5, statCd: '00002', records: 10, missing: true },
+          ]);
+          const { structured, text } = await series({ ...DISCHARGE_2024, ...selectors });
+          const notice = `Default daily Mean (statCd 00003) has 3 records in this range. Its last record is dated 2024-01-03. Maximum (statCd 00001) has 6 records. Counts include no-data records and do not imply continuous coverage. To select it, pass statCd="00001" and methodId="${tsid(3)}".`;
+          expect(structured).toMatchObject({ notice });
+          expect(text.split('\n')).toContain(`> ${notice}`);
+        },
+      );
 
       it('picks the method with the most records when every method measures (characterization)', async () => {
         routeBlocks([
@@ -901,6 +939,8 @@ describe('water_get_series over captured Water Data responses', () => {
         ]);
         expect(text).toContain('**Statistic:** Maximum (statCd 00001)');
         expect(text).toContain('- 2024-01-01T00:00:00.000: **8930** ft3/s [A]');
+        expect(structured).not.toHaveProperty('notice');
+        expect(text).not.toContain('Default daily');
       });
     });
   });

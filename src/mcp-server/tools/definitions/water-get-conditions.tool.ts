@@ -15,8 +15,15 @@ import {
   getDailyMeanSeries,
   getDayStatistics,
   type SiteDailyMeans,
+  type StatisticsFailure,
+  type StatisticsOutcome,
 } from '@/services/waterdata/day-statistics.js';
-import { ParameterCdSchema, SiteNumberSchema } from '@/services/waterdata/input-schemas.js';
+import {
+  ParameterCdSchema,
+  SiteNumberSchema,
+  SitePaddingNoticeSchema,
+} from '@/services/waterdata/input-schemas.js';
+import { QualifierSchema } from '@/services/waterdata/observation-series.js';
 import { getReadings } from '@/services/waterdata/observations.js';
 import {
   formatDeferredSites,
@@ -296,12 +303,21 @@ function unrankedContext(
   }
 }
 
-/**
- * The historical-context fields for a reading, from what the statistics held for its day — or why
- * they hold nothing. A statistics failure is reported, never attributed to the site's record.
- */
+/** Rate limits already state their wait. Only transient reads need a generic retry hint. */
+function unavailableNote({ source, reason }: StatisticsFailure): string {
+  const detail = reason instanceof Error ? reason.message : String(reason);
+  if (source === 'record_conflict') return `Inconsistent historical records. ${detail}`;
+  const read = source === 'time-series-metadata' ? 'Daily time-series-metadata' : source;
+  const failure = classifyWaterDataFailure(reason);
+  const transient =
+    (failure?.reason === 'upstream_timeout' || failure?.reason === 'upstream_error') &&
+    failure.data?.retryable !== false;
+  return `${read} read failed.${transient ? ' Retry later for the ranking.' : ''} ${detail}`;
+}
+
+/** The historical context for a reading or why it cannot be ranked. */
 function historicalContextFor(
-  statistics: PromiseSettledResult<DayStatistics>,
+  statistics: StatisticsOutcome<DayStatistics>,
   reading: NwisValueRecord,
   series: NwisTimeSeries,
 ): HistoricalContextFields {
@@ -309,7 +325,7 @@ function historicalContextFor(
     return {
       historicalContext: null,
       historicalContextStatus: 'unavailable',
-      note: `Historical percentile context could not be retrieved — the statistics service call failed. ${failureMessage(statistics.reason)} This is an upstream failure, not a statement about the site's record; call again later for the ranking.`,
+      note: unavailableNote(statistics),
     };
   }
   const outcome = statistics.value;
@@ -348,11 +364,6 @@ function historicalContextFor(
   };
 }
 
-/** A rejection's message, as a note or log quotes it. */
-function failureMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason);
-}
-
 /** A promise's outcome as a value, so a statistics failure can degrade instead of throwing. */
 function settle<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
   return promise.then(
@@ -362,11 +373,11 @@ function settle<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
 }
 
 /** Each read site's daily-mean series lookup, settled per site, keyed by number in input order. */
-type DailyMeansBySite = ReadonlyMap<string, PromiseSettledResult<SiteDailyMeans>>;
+type DailyMeansBySite = ReadonlyMap<string, StatisticsOutcome<SiteDailyMeans>>;
 
 /** A read site's chosen reading, beside its daily-mean series lookup. */
 interface RankedReading {
-  dailyMeans: PromiseSettledResult<SiteDailyMeans>;
+  dailyMeans: StatisticsOutcome<SiteDailyMeans>;
   reading: NwisValueRecord;
   series: NwisTimeSeries;
 }
@@ -379,7 +390,7 @@ interface RankedReading {
 async function withStatistics(
   ranked: readonly RankedReading[],
   request: WaterDataRequest,
-): Promise<(RankedReading & { statistics: PromiseSettledResult<DayStatistics> })[]> {
+): Promise<(RankedReading & { statistics: StatisticsOutcome<DayStatistics> })[]> {
   const queries: DayStatisticsQuery[] = [];
   const outcomes = ranked.map(({ dailyMeans, reading, series }) => {
     if (dailyMeans.status === 'rejected') return dailyMeans;
@@ -398,7 +409,7 @@ async function withStatistics(
       // getDayStatistics answers every query, in query order.
       statistics: (typeof outcome === 'number'
         ? answers[outcome]
-        : outcome) as PromiseSettledResult<DayStatistics>,
+        : outcome) as StatisticsOutcome<DayStatistics>,
     };
   });
 }
@@ -411,7 +422,7 @@ async function withStatistics(
 function noSeriesMessage(
   site: string,
   parameterCd: string,
-  dailyMeans: PromiseSettledResult<unknown> | undefined,
+  dailyMeans: StatisticsOutcome<unknown> | undefined,
 ): string {
   if (
     dailyMeans?.status === 'rejected' &&
@@ -451,7 +462,7 @@ function noReadingMessage(
 function conditionsRow(
   reading: NwisValueRecord,
   series: NwisTimeSeries,
-  statistics: PromiseSettledResult<DayStatistics>,
+  statistics: StatisticsOutcome<DayStatistics>,
 ) {
   const context = historicalContextFor(statistics, reading, series);
   let note = context.note;
@@ -509,7 +520,7 @@ const ConditionsRowSchema = z.object({
     ),
   currentDateTime: z.string().describe('ISO 8601 date-time of the most recent observation.'),
   qualifiers: z
-    .array(z.string().describe('A USGS data qualifier for the reading (e.g. "P" = provisional).'))
+    .array(QualifierSchema)
     .describe(
       'Data qualifiers for the current reading. When currentValue is empty they name why USGS has no value (e.g. seasonal, discontinued, dry, equipment malfunction).',
     ),
@@ -600,7 +611,7 @@ const ConditionsRowSchema = z.object({
   historicalContextStatus: z
     .enum(['available', 'no_matching_day', 'no_matching_method', 'no_record', 'unavailable'])
     .describe(
-      "Why historicalContext is or is not populated. 'available': percentiles for the observation's calendar day are present. 'no_matching_day': the reported sensor's daily-mean series has an approved record but no percentiles for that calendar day. 'no_matching_method': several daily-mean series have percentiles for the day and none is computed from the reported sensor's series, so no series is picked to rank against (note lists them). 'no_record': no daily-mean percentiles exist for this site, parameter, and calendar day — a new site, a record too short, or a series with only daily maximum or minimum statistics. 'unavailable': a statistics or series-metadata request behind this row failed (note says why) — an upstream failure, not a statement about the site's record; call again later. Other rows of the call are unaffected.",
+      "Why historicalContext is or is not populated. 'available': percentiles for the observation's calendar day are present. 'no_matching_day': the reported sensor's daily-mean series has an approved record but no percentiles for that calendar day. 'no_matching_method': several daily-mean series have percentiles for the day and none is computed from the reported sensor's series, so no series is picked to rank against (note lists them). 'no_record': no daily-mean percentiles exist for this site, parameter, and calendar day — a new site, a record too short, or a series with only daily maximum or minimum statistics. 'unavailable': a metadata or statistics read failed, or the percentiles conflict with the approved record. The note identifies the cause and gives retry guidance for transient failures.",
     ),
   note: z
     .string()
@@ -645,11 +656,11 @@ function formatRow(row: z.output<typeof ConditionsRowSchema>): string {
 }
 
 export const waterGetConditions = tool('water_get_conditions', {
-  description: `Rank the current reading at up to ${SITE_BATCH_SIZE} USGS sites per call against each site's full period-of-record daily-mean percentiles for the same calendar day — a "how unusual is this" percentileClass (record-high to record-low) per site, not a flood-stage or drought determination (this tool fetches no authoritative thresholds). Pass up to ${SITE_LIST_MAX} site numbers and one parameterCd: the first ${SITE_BATCH_SIZE} distinct sites are read, each with a reading in the last two hours returning one conditions row; the others read are listed in missingSites, and sites past the first ${SITE_BATCH_SIZE} return in deferredSites, in input order, to resubmit. Rankings follow the water level: for a depth-to-water code (72019) a shallower depth ranks higher. The reading is instantaneous but the percentiles are daily-mean, so the ranking is approximate (see historicalContext.comparisonBasis). When a site's record is too short to rank, its row carries historicalContext=null instead of an error, and a failed statistics request marks only the rows it covered unavailable. A reading USGS reports as no data (a seasonal, discontinued, dry, or malfunctioning gage) returns an empty currentValue with the qualifiers naming why, and is not ranked. When a site measures the parameter with several sensors (methods), one reading is used and named by methodId/methodDescription — from a sensor the statistics hold a daily-mean series for when one is, otherwise the most recent across them; water_get_readings lists every method. Use water_find_sites and water_list_parameters to resolve inputs.`,
+  description: `Rank the current reading at up to ${SITE_BATCH_SIZE} USGS sites per call against each site's full period-of-record daily-mean percentiles for the same calendar day — a "how unusual is this" percentileClass (record-high to record-low) per site, not a flood-stage or drought determination (this tool fetches no authoritative thresholds). Pass up to ${SITE_LIST_MAX} site numbers and one parameterCd: the first ${SITE_BATCH_SIZE} distinct sites are read, each with a reading in the last two hours returning one conditions row; the others read are listed in missingSites, and sites past the first ${SITE_BATCH_SIZE} return in deferredSites, in input order, to resubmit. Rankings follow the water level: for a depth-to-water code (72019) a shallower depth ranks higher. The reading is instantaneous but the percentiles are daily-mean, so the ranking is approximate (see historicalContext.comparisonBasis). When a site's record is too short to rank, its row carries historicalContext=null instead of an error. A failed metadata or statistics read or an inconsistent historical record marks only the affected rows unavailable. A reading USGS reports as no data (a seasonal, discontinued, dry, or malfunctioning gage) returns an empty currentValue with the qualifiers naming why, and is not ranked. When a site measures the parameter with several sensors (methods), one reading is used and named by methodId/methodDescription — from a sensor the statistics hold a daily-mean series for when one is, otherwise the most recent across them; water_get_readings lists every method. Use water_find_sites and water_list_parameters to resolve inputs.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     sites: z
-      .array(SiteNumberSchema.describe('A USGS site number (8–15 digits, e.g. "01646500").'))
+      .array(SiteNumberSchema)
       .min(1)
       .max(SITE_LIST_MAX)
       .describe(
@@ -678,6 +689,7 @@ export const waterGetConditions = tool('water_get_conditions', {
       ),
   }),
 
+  enrichment: { notice: SitePaddingNoticeSchema },
   errors: [
     {
       reason: 'no_data_for_parameter',
@@ -715,7 +727,7 @@ export const waterGetConditions = tool('water_get_conditions', {
   ],
 
   async handler(input, ctx) {
-    const { read, deferred } = splitSiteBatch(input.sites);
+    const { read, deferred, notice } = splitSiteBatch(input.sites);
     ctx.log.info('Getting conditions', {
       sites: read.length,
       deferredSites: deferred.length,
@@ -766,29 +778,32 @@ export const waterGetConditions = tool('water_get_conditions', {
     }
 
     const rows = await withStatistics(ranked, request);
-    const failed = rows.flatMap(({ series, statistics }) =>
-      statistics.status === 'rejected'
-        ? [{ site: series.siteNumber, reason: statistics.reason }]
-        : [],
-    );
-    const [firstFailure] = failed;
-    if (firstFailure) {
-      if (ctx.signal.aborted) throw firstFailure.reason;
-      ctx.log.warning('Statistics lookup failed; returning readings without historical context', {
-        sites: failed.map((f) => f.site),
+    const failures: {
+      site: string;
+      source: StatisticsFailure['source'];
+      note: string | undefined;
+    }[] = [];
+    const conditions = rows.map(({ reading, series, statistics }) => {
+      if (statistics.status === 'rejected' && ctx.signal.aborted) throw statistics.reason;
+      const row = conditionsRow(reading, series, statistics);
+      if (statistics.status === 'rejected') {
+        failures.push({ site: series.siteNumber, source: statistics.source, note: row.note });
+      }
+      return row;
+    });
+    if (failures.length > 0) {
+      ctx.log.warning('Returning readings without historical context', {
+        failures,
         parameterCd: input.parameterCd,
-        error: failureMessage(firstFailure.reason),
       });
     }
 
-    const conditions = rows.map(({ reading, series, statistics }) =>
-      conditionsRow(reading, series, statistics),
-    );
     ctx.log.info('Conditions resolved', {
       ranked: conditions.length,
       missingSites: missingSites.length,
       deferredSites: deferred.length,
     });
+    if (notice) ctx.enrich.notice(notice);
     return { conditions, missingSites, deferredSites: deferred };
   },
 

@@ -15,6 +15,21 @@ import {
 const site = (i: number) => String(10_000_000 + i);
 
 describe('splitSiteBatch', () => {
+  it('preserves all leading zeros and widths from 8 through 15 digits', () => {
+    const read = Array.from({ length: 8 }, (_, i) => '00123456'.padEnd(8 + i, '0'));
+    expect(splitSiteBatch(read)).toEqual({ read, deferred: [] });
+  });
+
+  it('deduplicates spellings before the split and reports each padding once', () => {
+    const middle = Array.from({ length: 99 }, (_, i) => site(i));
+    const sites = ['01646500', '1646500', ...middle, '1646500', '0123456', '00123456'];
+    expect(splitSiteBatch(sites)).toEqual({
+      read: ['01646500', ...middle],
+      deferred: ['00123456'],
+      notice: 'Added a leading zero (1646500 → 01646500, 0123456 → 00123456).',
+    });
+  });
+
   it('reads every site when the list fits the batch', () => {
     expect(splitSiteBatch(['01646500', '01638500'])).toEqual({
       read: ['01646500', '01638500'],

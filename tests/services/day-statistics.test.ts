@@ -391,7 +391,11 @@ describe('getDailyMeanSeries', () => {
         '00060',
         request(),
       );
-      expect(sites.get('01646500')).toMatchObject({ status: 'rejected', reason: failure });
+      expect(sites.get('01646500')).toMatchObject({
+        status: 'rejected',
+        source: 'time-series-metadata',
+        reason: failure,
+      });
       expect(sites.get('14174450')).toMatchObject({ status: 'rejected', reason: failure });
       expect(sites.get('99999999')).toMatchObject({
         status: 'rejected',
@@ -411,6 +415,7 @@ describe('getDailyMeanSeries', () => {
     for (const site of ['01646500', '14174450']) {
       expect(sites.get(site)).toMatchObject({
         status: 'rejected',
+        source: 'monitoring-locations',
         reason: { code: JsonRpcErrorCode.ValidationError, data: { reason: 'invalid_request' } },
       });
     }
@@ -1207,7 +1212,11 @@ describe('getDayStatistics across many readings', () => {
         request(),
       );
       expect(unwrap(potomac)).toEqual(RANKED.potomac1111);
-      expect(santiam).toMatchObject({ status: 'rejected', reason: UPSTREAM_403 });
+      expect(santiam).toMatchObject({
+        status: 'rejected',
+        source: 'observationNormals',
+        reason: UPSTREAM_403,
+      });
       expect(cowlitz).toMatchObject({ status: 'rejected', reason: UPSTREAM_403 });
       // The unmatched reading never learned its only series, so no fallback read is sent.
       expect(sentTo('observationIntervals')).toHaveLength(1);
@@ -1229,7 +1238,11 @@ describe('getDayStatistics across many readings', () => {
         [POTOMAC_1111, SANTIAM_1110, COWLITZ_1110],
         request(),
       );
-      expect(potomac).toMatchObject({ status: 'rejected', reason: UPSTREAM_403 });
+      expect(potomac).toMatchObject({
+        status: 'rejected',
+        source: 'observationIntervals',
+        reason: UPSTREAM_403,
+      });
       expect(santiam).toMatchObject({ status: 'rejected', reason: UPSTREAM_403 });
       expect(unwrap(cowlitz)).toEqual(RANKED.cowlitz1110);
     });
@@ -1253,7 +1266,11 @@ describe('getDayStatistics across many readings', () => {
       );
       expect(unwrap(potomac)).toEqual(RANKED.potomac1111);
       expect(unwrap(santiam)).toEqual(RANKED.santiam1110);
-      expect(cowlitz).toMatchObject({ status: 'rejected', reason: UPSTREAM_403 });
+      expect(cowlitz).toMatchObject({
+        status: 'rejected',
+        source: 'observationIntervals',
+        reason: UPSTREAM_403,
+      });
     });
 
     it('a record that contradicts its percentiles fails that reading, not its chunk’s others', async () => {
@@ -1276,6 +1293,7 @@ describe('getDayStatistics across many readings', () => {
       );
       expect(first).toMatchObject({
         status: 'rejected',
+        source: 'record_conflict',
         reason: {
           code: JsonRpcErrorCode.ServiceUnavailable,
           data: { reason: 'upstream_error', retryable: false },

@@ -83,13 +83,16 @@ type SiteTableRow = Record<keyof typeof SITE_TABLE_COLUMNS, string | number | nu
  */
 const MAJOR_FILTERS = ['bbox', 'stateCd', 'countyCd', 'huc'] as const;
 
+const NO_SITES_RECOVERY =
+  'Broaden the bounding box, widen or drop observedWithin, remove parameterCd, hasDataTypeCd, or siteType filters, or try a different state/HUC.';
+
 export const waterFindSites = tool('water_find_sites', {
   description:
     'Find USGS water monitoring sites by bounding box, state, county, or HUC watershed code, filtered by site type and parameter availability. Returns site numbers, names, coordinates, types, altitude, the UTC time each site last reported (lastObservedAt), and (in expanded mode) drainage area. Call this first — water_get_readings, water_get_series, and water_get_conditions all require a site number. Supply exactly one major filter — bbox, stateCd, countyCd, or huc; siteType, parameterCd, hasDataTypeCd, and observedWithin only narrow within it and cannot stand alone. parameterCd and hasDataTypeCd match sites that have ever reported, discontinued ones included; set observedWithin to keep only sites reporting now. Page through matches with limit/offset (default 25 per page, at most 500); truncated=true means matches remain after the returned window and upstreamTotal holds the full count. When the match set exceeds 500 and DataCanvas is enabled, the complete set also stages to a canvas (canvas_id/table_name) — inspect it with water_dataframe_describe, then retrieve it with water_dataframe_query.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     bbox: BboxSchema.optional().describe(
-      'Bounding box as "west,south,east,north" in decimal degrees (e.g. "-77.5,38.5,-76.5,39.5" for the DC metro area). One of the four major filters — bbox, stateCd, countyCd, and huc are mutually exclusive with each other, and exactly one must be supplied.',
+      'Bounding box as "west,south,east,north" in decimal degrees (e.g. "-77.5,38.5,-76.5,39.5" for the DC metro area). Use longitudes from -180 to 180 and latitudes from -90 to 90, with south no greater than north. One of the four major filters — bbox, stateCd, countyCd, and huc are mutually exclusive with each other, and exactly one must be supplied.',
     ),
     stateCd: StateCdSchema.optional().describe(
       '2-letter US state or territory postal code, any case (e.g. "VA", "wa", "PR"). Returns all sites in the state for the given filters. Major filter — supply exactly one of bbox, stateCd, countyCd, huc.',
@@ -291,8 +294,7 @@ export const waterFindSites = tool('water_find_sites', {
       reason: 'no_sites_found',
       code: JsonRpcErrorCode.NotFound,
       when: 'No sites match the given geographic and filter criteria.',
-      recovery:
-        'Broaden the bounding box, widen or drop observedWithin, remove parameterCd, hasDataTypeCd, or siteType filters, or try a different state/HUC.',
+      recovery: NO_SITES_RECOVERY,
     },
     {
       reason: 'missing_major_filter',
@@ -428,7 +430,12 @@ export const waterFindSites = tool('water_find_sites', {
     }
 
     if (sites.length === 0) {
-      throw ctx.fail('no_sites_found', 'No USGS sites match the specified filters.');
+      const hint = input.bbox
+        ? `Check that bbox uses longitude first (west,south,east,north). ${NO_SITES_RECOVERY}`
+        : NO_SITES_RECOVERY;
+      throw ctx.fail('no_sites_found', 'No USGS sites match the specified filters.', {
+        recovery: { hint },
+      });
     }
 
     const upstreamTotal = sites.length;

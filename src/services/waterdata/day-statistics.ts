@@ -102,6 +102,18 @@ export type DayStatistics =
   /** No daily-mean percentiles exist for the day. */
   | { status: 'no_record' };
 
+type RankingRead = 'monitoring-locations' | 'time-series-metadata' | StatisticsEndpoint;
+
+/** Keep the original failure beside its source even when several reads share an error code. */
+export interface StatisticsFailure {
+  reason: unknown;
+  source: RankingRead | 'record_conflict';
+  status: 'rejected';
+}
+
+/** A ranking or intermediate lookup, settled per site. */
+export type StatisticsOutcome<T> = PromiseFulfilledResult<T> | StatisticsFailure;
+
 /** One reading to rank. */
 export interface DayStatisticsQuery {
   /** The reading's own calendar day, `MM-DD`, from its site-local timestamp. */
@@ -187,12 +199,13 @@ const PERCENTILE_FIELDS: ReadonlyMap<string, keyof DayPercentiles> = new Map([
 async function settle<T>(
   work: Promise<T>,
   request: WaterDataRequest,
-): Promise<PromiseSettledResult<T>> {
+  source: RankingRead,
+): Promise<StatisticsOutcome<T>> {
   try {
     return { status: 'fulfilled', value: await work };
   } catch (reason) {
     if (request.signal?.aborted) throw reason;
-    return { status: 'rejected', reason };
+    return { status: 'rejected', source, reason };
   }
 }
 
@@ -244,9 +257,9 @@ export async function getDailyMeanSeries(
   siteNumbers: readonly string[],
   parameterCd: string,
   request: WaterDataRequest,
-): Promise<Map<string, PromiseSettledResult<SiteDailyMeans>>> {
+): Promise<Map<string, StatisticsOutcome<SiteDailyMeans>>> {
   const numbers = [...new Set(siteNumbers)];
-  const resolution = await settle(resolveSites(numbers, request), request);
+  const resolution = await settle(resolveSites(numbers, request), request, 'monitoring-locations');
   if (resolution.status === 'rejected') {
     return new Map(numbers.map((number) => [number, resolution]));
   }
@@ -255,16 +268,16 @@ export async function getDailyMeanSeries(
   const listing =
     sites.length === 0
       ? { status: 'fulfilled' as const, value: new Map<string, DailyMeanSeries[]>() }
-      : await settle(readDailyMeans(sites, parameterCd, request), request);
+      : await settle(readDailyMeans(sites, parameterCd, request), request, 'time-series-metadata');
   return new Map(
-    numbers.map((siteNumber): [string, PromiseSettledResult<SiteDailyMeans>] => {
+    numbers.map((siteNumber): [string, StatisticsOutcome<SiteDailyMeans>] => {
       const site = resolved.get(siteNumber);
       if (!site) {
         const reason = notFound(`No USGS monitoring location has site number ${siteNumber}.`, {
           reason: 'not_found',
           siteNumber,
         });
-        return [siteNumber, { status: 'rejected', reason }];
+        return [siteNumber, { status: 'rejected', source: 'monitoring-locations', reason }];
       }
       if (listing.status === 'rejected') return [siteNumber, listing];
       const { monitoringLocationId } = site;
@@ -347,7 +360,7 @@ interface ReadGroup<V> {
   endpoint: StatisticsEndpoint;
   /** Parameters every request of the group sends. */
   fixed: URLSearchParams;
-  keys: Map<string, PromiseWithResolvers<PromiseSettledResult<V>>>;
+  keys: Map<string, PromiseWithResolvers<StatisticsOutcome<V>>>;
   maxPerRequest: number;
   /** Send one request — the fixed parameters plus its keys — and read its values by key. */
   read: (query: URLSearchParams) => Promise<ReadonlyMap<string, V>>;
@@ -403,7 +416,7 @@ function enlist<V>(
   id: string,
   make: () => ReadGroup<V>,
   key: string,
-): Promise<PromiseSettledResult<V>> {
+): Promise<StatisticsOutcome<V>> {
   let group = groups.get(id);
   if (!group) {
     group = make();
@@ -466,7 +479,7 @@ async function readGroups<V>(
   await mapConcurrent(reads, STATISTICS_CONCURRENCY, async ({ entries, group }) => {
     const query = new URLSearchParams(group.fixed);
     for (const [key] of entries) query.append(group.repeated, key);
-    const outcome = await settle(group.read(query), request);
+    const outcome = await settle(group.read(query), request, group.endpoint);
     for (const [key, entry] of entries) {
       entry.resolve(
         outcome.status === 'rejected'
@@ -517,14 +530,14 @@ function rankAgainst(
   [id, percentiles]: [string, DayPercentiles],
   intervals: readonly MonthlyInterval[],
   request: WaterDataRequest,
-): PromiseSettledResult<DayStatistics> {
+): StatisticsOutcome<DayStatistics> {
   const period = periodOfRecord(intervals, row.monthDay);
   if (!period) {
     const reason = serviceUnavailable(
       `${SERVICE_NAME.statistics} published ${row.monthDay} percentiles for series ${id} but no approved month that holds ${row.monthDay} (${request.operation}).`,
       { reason: 'upstream_error', retryable: false },
     );
-    return { status: 'rejected', reason };
+    return { status: 'rejected', source: 'record_conflict', reason };
   }
   const series = { id, description: describe(row, id), percentiles, periodOfRecord: period };
   return { status: 'fulfilled', value: { status: 'available', matched, series } };
@@ -537,10 +550,10 @@ function rankAgainst(
  */
 function firstPass(
   row: Row,
-  normals: PromiseSettledResult<SeriesPercentiles>,
-  ownRecord: PromiseSettledResult<readonly MonthlyInterval[]>,
+  normals: StatisticsOutcome<SeriesPercentiles>,
+  ownRecord: StatisticsOutcome<readonly MonthlyInterval[]>,
   request: WaterDataRequest,
-): { outcome: PromiseSettledResult<DayStatistics> } | { only: [string, DayPercentiles] } {
+): { outcome: StatisticsOutcome<DayStatistics> } | { only: [string, DayPercentiles] } {
   if (normals.status === 'rejected') return { outcome: normals };
   if (ownRecord.status === 'rejected') return { outcome: ownRecord };
   const days = normals.value;
@@ -566,8 +579,8 @@ function firstPass(
 /** A row with what its normals and own-series record will settle to. */
 interface PendingRow {
   index: number;
-  normals: Promise<PromiseSettledResult<SeriesPercentiles>>;
-  ownRecord: Promise<PromiseSettledResult<readonly MonthlyInterval[]>>;
+  normals: Promise<StatisticsOutcome<SeriesPercentiles>>;
+  ownRecord: Promise<StatisticsOutcome<readonly MonthlyInterval[]>>;
   row: Row;
 }
 
@@ -577,7 +590,7 @@ interface PendingRow {
  */
 async function rankRows(
   pending: readonly PendingRow[],
-  results: PromiseSettledResult<DayStatistics>[],
+  results: StatisticsOutcome<DayStatistics>[],
   request: WaterDataRequest,
 ): Promise<void> {
   const fallbackGroups = new Map<string, ReadGroup<readonly MonthlyInterval[]>>();
@@ -628,7 +641,7 @@ async function rankRows(
 export async function getDayStatistics(
   queries: readonly DayStatisticsQuery[],
   request: WaterDataRequest,
-): Promise<PromiseSettledResult<DayStatistics>[]> {
+): Promise<StatisticsOutcome<DayStatistics>[]> {
   const normalsGroups = new Map<string, ReadGroup<SeriesPercentiles>>();
   const ownGroups = new Map<string, ReadGroup<readonly MonthlyInterval[]>>();
   const noIntervals = Promise.resolve({ status: 'fulfilled' as const, value: [] });
@@ -653,7 +666,7 @@ export async function getDayStatistics(
   const ownRead = readGroups(ownGroups.values(), request);
   const unowned = rows.filter(({ row }) => !row.own);
   const owned = rows.filter(({ row }) => row.own);
-  const results: PromiseSettledResult<DayStatistics>[] = [];
+  const results: StatisticsOutcome<DayStatistics>[] = [];
   await Promise.all([
     normalsRead.then(() => rankRows(unowned, results, request)),
     Promise.all([normalsRead, ownRead]).then(() => rankRows(owned, results, request)),

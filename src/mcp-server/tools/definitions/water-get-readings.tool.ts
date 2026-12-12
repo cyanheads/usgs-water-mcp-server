@@ -11,7 +11,9 @@ import {
   ParameterCdSchema,
   PeriodSchema,
   SiteNumberSchema,
+  SitePaddingNoticeSchema,
 } from '@/services/waterdata/input-schemas.js';
+import { QualifierSchema } from '@/services/waterdata/observation-series.js';
 import { carriesValues, getReadings } from '@/services/waterdata/observations.js';
 import {
   formatDeferredSites,
@@ -72,13 +74,7 @@ const ValueRecordSchema = z.object({
       'Measured value as a string. Empty string when the upstream reported no value for that interval — qualifiers then give the reason (e.g. "Ssn" seasonal, "Dis" discontinued, "Dry", "Eqp" equipment malfunction).',
     ),
   qualifiers: z
-    .array(
-      z
-        .string()
-        .describe(
-          'A USGS data qualifier code (e.g. "P" = provisional, "A" = approved, "e" = estimated). A qualifier with no code is the upstream word as written (e.g. "OTHERAGENCY").',
-        ),
-    )
+    .array(QualifierSchema)
     .describe(
       'Data qualifier codes for this value: the approval code first, then one per qualifier.',
     ),
@@ -131,7 +127,7 @@ export const waterGetReadings = tool('water_get_readings', {
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     sites: z
-      .array(SiteNumberSchema.describe('A USGS site number (8–15 digits, e.g. "01646500").'))
+      .array(SiteNumberSchema)
       .min(1)
       .max(SITE_LIST_MAX)
       .describe(
@@ -189,6 +185,7 @@ export const waterGetReadings = tool('water_get_readings', {
   }),
 
   enrichment: {
+    notice: SitePaddingNoticeSchema,
     query: z
       .object({
         sites: z
@@ -258,7 +255,7 @@ export const waterGetReadings = tool('water_get_readings', {
       period: input.period,
     });
 
-    const { read, deferred } = splitSiteBatch(input.sites);
+    const { read, deferred, notice } = splitSiteBatch(input.sites);
     const request = startRequest(ctx, 'water_get_readings');
     let series: NwisTimeSeries[];
     try {
@@ -308,6 +305,7 @@ export const waterGetReadings = tool('water_get_readings', {
     const returnedSites = new Set(series.map((s) => s.siteNumber));
     const missingSites = read.filter((s) => !returnedSites.has(s));
 
+    if (notice) ctx.enrich.notice(notice);
     ctx.enrich({
       query: {
         sites: read,

@@ -1197,6 +1197,35 @@ describe('a statistics failure keeps the reading', () => {
       readingSeries({ values: [at('2026-11-11T02:50:00.000-05:00', '5000')] }),
     ]);
 
+  it.each([
+    [501, 1],
+    [503, 4],
+  ])('keeps the reading when intervals return HTTP %i', async (status, attempts) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    reading();
+    water.route(
+      ...siteRoutes('01646500', '00060'),
+      normalsRoute('01646500', '00060', '11-11'),
+      intervalsRoute('01646500', '00060', POTOMAC.daily, () => new Response('', { status })),
+    );
+    const pending = conditions({ site: '01646500', parameterCd: '00060' });
+    await vi.advanceTimersByTimeAsync(45_000);
+    const { structured, text } = await pending;
+    expect(structured).toMatchObject({
+      currentValue: '5000',
+      historicalContextStatus: 'unavailable',
+      historicalContext: null,
+    });
+    expect(structured.note).toContain(`HTTP ${status}`);
+    expect(structured.note).toContain('observationIntervals read failed');
+    if (status === 503) expect(structured.note).toContain('Retry later for the ranking.');
+    else expect(structured.note).not.toMatch(/retry|again/i);
+    expect(text).toContain(`*${structured.note}*`);
+    expect(
+      statisticsRequests().filter((r) => r.url.pathname.endsWith('observationIntervals')),
+    ).toHaveLength(attempts);
+  });
+
   it('reports unavailable with the upstream reason when the normals request is rejected', async () => {
     reading();
     water.route(
@@ -1225,11 +1254,11 @@ describe('a statistics failure keeps the reading', () => {
       historicalContextStatus: 'unavailable',
     });
     expect(structured.note).toBe(
-      "Historical percentile context could not be retrieved — the statistics service call failed. USGS Water Data Statistics API rejected the request: Bad request This is an upstream failure, not a statement about the site's record; call again later for the ranking.",
+      'observationNormals read failed. USGS Water Data Statistics API rejected the request: Bad request',
     );
     expect(structured.note).not.toContain('too new');
     expect(text).toContain('**Historical context status:** unavailable');
-    expect(text).toContain('statistics service call failed');
+    expect(text).toContain(`*${structured.note}*`);
   });
 
   it('reports unavailable when the series metadata fails, sending no statistics request', async () => {
@@ -1285,7 +1314,10 @@ describe('a statistics failure keeps the reading', () => {
     });
     await vi.advanceTimersByTimeAsync(1_500);
     expect(settled).toBe(true);
-    const { structured } = await pending;
+    const { structured, text } = await pending;
+    expect(structured.note).toContain('observationNormals read failed.');
+    expect(structured.note).toContain('Retry later for the ranking.');
+    expect(text).toContain(`*${structured.note}*`);
     expect(structured).toMatchObject({
       currentValue: '5000',
       historicalContextStatus: 'unavailable',
@@ -1318,7 +1350,10 @@ describe('a statistics failure keeps the reading', () => {
     });
     await vi.advanceTimersByTimeAsync(1_500);
     expect(settled).toBe(true);
-    const { structured } = await pending;
+    const { structured, text } = await pending;
+    expect(structured.note).toContain('Daily time-series-metadata read failed.');
+    expect(structured.note).toContain('Retry later for the ranking.');
+    expect(text).toContain(`*${structured.note}*`);
     expect(structured).toMatchObject({
       currentValue: '5000',
       historicalContextStatus: 'unavailable',
@@ -1697,6 +1732,8 @@ describe('a list of sites (#62)', () => {
 
       expect(result.isError).toBeFalsy();
       expect(mockGetReadings).toHaveBeenCalledTimes(1);
+      expect(result.structuredContent).not.toHaveProperty('notice');
+      expect(text).not.toContain('Added a leading zero');
       expect(mockGetReadings.mock.calls[0]?.[0]).toEqual({
         sites: sites.slice(0, readCount),
         parameterCds: ['00060'],
@@ -1725,6 +1762,31 @@ describe('a list of sites (#62)', () => {
       else expect(text).not.toContain('Deferred sites');
     },
   );
+
+  it('accepts the short site alias and ranks the canonical site', async () => {
+    syntheticUpstream();
+    readings();
+    const { result, text } = await call({ site: '1646500', parameterCd: '00060' });
+    expect(result.structuredContent).toMatchObject({
+      conditions: [{ siteNumber: '01646500', historicalContextStatus: 'available' }],
+      notice: expect.stringContaining('1646500 → 01646500'),
+    });
+    expect(text.split('1646500 → 01646500')).toHaveLength(2);
+  });
+
+  it('reports deferred conversions even when no site read has data', async () => {
+    syntheticUpstream();
+    readings(undefined, () => false);
+    const sites = [...numbers(100), '1000001', '1000101', '1000101'];
+    const { result, text } = await call({ sites, parameterCd: '00060' });
+    expect(result.structuredContent).toMatchObject({
+      conditions: [],
+      missingSites: numbers(100),
+      deferredSites: ['01000101'],
+      notice: expect.stringContaining('1000001 → 01000001, 1000101 → 01000101'),
+    });
+    expect(text.split('1000101 → 01000101')).toHaveLength(2);
+  });
 
   it('rejects 501 site numbers before any request', async () => {
     const { result, text } = await call({ sites: numbers(501), parameterCd: '00060' });
@@ -1846,7 +1908,7 @@ describe('a list of sites (#62)', () => {
     for (const row of all.conditions.slice(0, 2)) {
       expect(row).toMatchObject({ currentValue: '6000', historicalContext: null });
       expect(row.note).toBe(
-        "Historical percentile context could not be retrieved — the statistics service call failed. USGS Water Data Statistics API rejected the request: Bad request This is an upstream failure, not a statement about the site's record; call again later for the ranking.",
+        'observationNormals read failed. USGS Water Data Statistics API rejected the request: Bad request',
       );
       expect(text).toContain(`*${row.note}*`);
     }
@@ -2008,8 +2070,8 @@ describe('input validation', () => {
     expect(water.requests).toEqual([]);
   });
 
-  it('rejects a site number outside 8–15 digits', () => {
-    expect(() => tool.input.parse({ sites: ['1646500'], parameterCd: '00060' })).toThrow();
+  it('rejects a site number outside 7–15 digits', () => {
+    expect(() => tool.input.parse({ sites: ['164650'], parameterCd: '00060' })).toThrow();
     expect(() => tool.input.parse({ sites: ['0164650012345678'], parameterCd: '00060' })).toThrow();
   });
 

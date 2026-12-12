@@ -102,9 +102,9 @@ describe('waterSiteResource', () => {
       expect(mockGetSiteInfo).not.toHaveBeenCalled();
     });
 
-    it('rejects site numbers outside the 8–15 digit range', () => {
+    it('rejects site numbers outside the 7–15 digit range', () => {
       // Too short, too long, and non-digit forms all fail at the edge, never reaching NWIS.
-      for (const siteId of ['123', '0123456789012345', '01646500a', '']) {
+      for (const siteId of ['123', '164650', '0123456789012345', '01646500a', '']) {
         expect(() => waterSiteResource.params!.parse({ siteId })).toThrow();
       }
       expect(mockGetSiteInfo).not.toHaveBeenCalled();
@@ -178,6 +178,20 @@ describe('waterSiteResource errors at the fetch seam', () => {
     }
     throw new Error('Expected the read to fail.');
   }
+
+  it('looks up the canonical number from a seven-digit URI', async () => {
+    water.route(
+      resolverRoute(),
+      detailRoute(() => jsonResponse(waterDataFixture('site-detail-01646500.json'))),
+    );
+    const params = resource.params!.parse({ siteId: '1646500' });
+    const ctx = createMockContext({
+      uri: new URL('usgs-water://site/1646500'),
+      errors: resource.errors,
+    });
+    expect(await resource.handler(params, ctx)).toMatchObject({ siteNumber: '01646500' });
+    expect(water.requests[0]?.url.searchParams.get('monitoring_location_number')).toBe('01646500');
+  });
 
   it('answers not_found, pointing at water_get_site_data_catalog, when no location has the number', async () => {
     water.route(
