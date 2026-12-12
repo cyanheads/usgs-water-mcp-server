@@ -1,5 +1,5 @@
 /**
- * @fileoverview Vitest config for the consumer server. Uses Vitest 4 `projects`
+ * @fileoverview Vitest config for the consumer server. Uses Vitest `projects`
  * so you can split suites (unit/smoke/integration/fuzz) and run each with
  * `--project <name>` as the surface grows. Extends the framework's base config
  * for shared `resolve`, `ssr`, and coverage settings.
@@ -17,13 +17,12 @@ export default mergeConfig(
   defineConfig({
     resolve: { alias },
     test: {
-      // Vitest's forks pool calls `child.channel.unref()`, which Bun lacks, so the Bun lane runs worker threads.
-      pool: process.versions.bun ? 'threads' : 'forks',
       projects: [
         {
           extends: true,
           test: {
             name: 'unit',
+            setupFiles: ['./tests/setup.ts'],
             include: ['src/**/*.test.ts', 'tests/**/*.test.ts'],
             exclude: ['tests/smoke/**', 'tests/integration/**', 'tests/fuzz/**'],
           },
