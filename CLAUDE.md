@@ -2,7 +2,7 @@
 
 **Server:** usgs-water-mcp-server
 **Version:** 0.7.0
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.22`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
 **Zod:** ^4.6.7
@@ -30,7 +30,7 @@
 ```ts
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { startDeadline } from '@/services/waterdata/request-deadline.js';
+import { canonicalSiteNumber, SiteNumberSchema } from '@/services/waterdata/input-schemas.js';
 import { findSites } from '@/services/waterdata/site-discovery.js';
 
 export const waterFindSites = tool('water_find_sites', {
@@ -97,20 +97,17 @@ import { resource, z } from '@cyanheads/mcp-ts-core';
 import { notFound } from '@cyanheads/mcp-ts-core/errors';
 import { startDeadline } from '@/services/waterdata/request-deadline.js';
 import { getSite } from '@/services/waterdata/site-discovery.js';
+import { startRequest } from '@/services/waterdata/water-data-client.js';
 
 export const waterSiteResource = resource('usgs-water://site/{siteId}', {
   name: 'usgs-water-site',
   description: 'Site metadata for a USGS monitoring site: name, coordinates, type, HUC watershed code.',
   mimeType: 'application/json',
-  params: z.object({ siteId: z.string().describe('USGS site number (8–15 digits).') }),
+  params: z.object({ siteId: SiteNumberSchema }),
   async handler(params, ctx) {
-    const site = await getSite(params.siteId, {
-      ctx,
-      deadline: startDeadline(),
-      operation: 'getSite',
-      signal: ctx.signal,
-    });
-    if (!site) throw notFound(`Site ${params.siteId} not found.`, { siteId: params.siteId });
+    const siteId = canonicalSiteNumber(params.siteId);
+    const site = await getSite(siteId, startRequest(ctx, 'getSite'));
+    if (!site) throw notFound(`Site ${siteId} not found.`, { siteId });
     return site;
   },
   list: () => ({ resources: [{ uri: 'usgs-water://site/01646500', name: 'Potomac River at Little Falls, MD', mimeType: 'application/json' }] }),
@@ -142,6 +139,8 @@ export function getServerConfig() {
 }
 ```
 
+`parseEnvConfig` loads `.env` under Node and names the variable on validation failure. Keep full validation in `setup()` for the startup banner. The drop gate reads only `WATER_DATAFRAME_DROP_ENABLED` after `parseConfig()` loads `.env`. Use `z.stringbool()` for flags (`true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, `enabled/disabled`, case-insensitive).
+
 ### Session posture
 
 `createApp({ sessionMode: 'stateless' })` in `src/index.ts` declares the HTTP posture in code rather than leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value. Stateless is correct here because no handler calls `ctx.requestInput` — every tool answers from the USGS response alone. A tool that later asks the caller for input mid-handler needs `{ default: 'stateful', require: 'stateful' }`, so a stateless deployment fails at startup instead of serving a mode the caller can never answer in. Keep `.env.example`, the `Dockerfile`, and the README env table in step with whatever is declared here.
@@ -164,7 +163,7 @@ Handlers receive a unified `ctx` object. Key properties used in this server:
 
 Handlers throw — the framework catches, classifies, and formats.
 
-**Typed error contract (preferred).** Declare `errors: [{ reason, code, when, recovery, retryable?, severity?, thrownBy? }]` inline on each `tool()` / `resource()` to receive `ctx.fail(reason, …)` typed against the reason union. TypeScript catches typos, `data.reason` is auto-populated, and the linter enforces conformance. `recovery` is required (≥ 5 words, lint-validated) — the single source of truth for the agent's next move. The framework puts it on the wire whenever a failure carrying that `reason` arrives without a hint — a bare `ctx.fail('reason')` or a service throw with `data: { reason }` — as `data.recovery.hint`, mirrored into `content[]` text unless the message already contains it verbatim; override with an explicit `{ recovery: { hint: '...' } }` when dynamic runtime context matters. Every error envelope also carries `data.requestId`, the id the server's log records for that call carry, and `content[]` closes with `(reason … · request <id>)`. A handler's own throw holds no filled hint, so tests assert a tool's wire recovery through `runToolContract`. Mark an entry the service layer throws with `thrownBy: 'service'` so `error-contract-unthrown` skips it; this server's Water Data tools use it for `invalid_request`, `upstream_error`, and `upstream_timeout`, which `classifyWaterDataFailure()` produces. Baseline codes (`InternalError`, `ServiceUnavailable`, `Timeout`, `ValidationError`, `SerializationError`, `RequestCancelled`) bubble freely and don't need declaring.
+**Typed error contract (preferred).** Declare `errors: [{ reason, code, when, recovery, retryable?, severity?, thrownBy? }]` inline on each `tool()` / `resource()` to receive `ctx.fail(reason, …)` typed against the reason union. TypeScript catches typos, `data.reason` is auto-populated, and the linter enforces conformance. `recovery` is required (≥ 5 words, lint-validated) — the single source of truth for the agent's next move. The framework puts it on the wire whenever a failure carrying that `reason` arrives without a hint — a bare `ctx.fail('reason')` or a service throw with `data: { reason }` — as `data.recovery.hint`, mirrored into `content[]` text unless the message already contains it verbatim; override with an explicit `{ recovery: { hint: '...' } }` when dynamic runtime context matters. A declared `retryable` also reaches `data.retryable` unless the throw sets its own value. Every error envelope also carries `data.requestId`, the id the server's log records for that call carry, and `content[]` closes with `(reason … · request <id>)`. A handler's own throw holds no filled hint, so tests assert a tool's wire recovery through `runToolContract`. Mark an entry the service layer throws with `thrownBy: 'service'` so `error-contract-unthrown` skips it; this server's Water Data tools use it for `invalid_request`, `upstream_error`, and `upstream_timeout`, which `classifyWaterDataFailure()` produces. Baseline codes (`InternalError`, `ServiceUnavailable`, `Timeout`, `ValidationError`, `SerializationError`, `RequestCancelled`) bubble freely and don't need declaring.
 
 **Declare contracts inline on each tool.** The contract is part of the tool's public surface — one file should give the full picture. Don't extract a shared `errors[]` constant; per-tool repetition is the intended cost of locality.
 
@@ -319,7 +318,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
@@ -337,7 +336,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 
 ## Bundling
 
-`bun run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The cleanup step prunes dev dependencies, dependency-shipped agent docs, platform-specific native bindings, node-gyp build output, and the framework's build-only files so the bundle stays portable. DataCanvas remains an optional peer loaded lazily; a bundle without the DuckDB native still runs every non-canvas tool. MCPB is stdio-only — HTTP and Cloudflare Workers deployments are unaffected.
+`bun run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The cleanup step prunes dev dependencies, dependency test suites, dependency-shipped agent docs, platform-specific native bindings, node-gyp build output, and the framework's build-only files so the bundle stays portable. DataCanvas remains an optional peer loaded lazily; a bundle without the DuckDB native still runs every non-canvas tool. MCPB is stdio-only — HTTP and Cloudflare Workers deployments are unaffected.
 
 **Adding an env var requires both files:** `server.json` (registry discovery, `environmentVariables[]`) and `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`). `lint:packaging` (run by `devcheck`) verifies the env var names match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`.
 
@@ -360,7 +359,7 @@ Directory-based. Source of truth: `changelog/<major.minor>.x/<version>.md` (e.g.
 ```ts
 // Framework — z is re-exported, no separate zod import needed
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { McpError, JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { spillover } from '@cyanheads/mcp-ts-core/canvas';
 
 // Server's own code — via path alias
@@ -373,7 +372,7 @@ import { getCanvas } from '@/services/canvas/canvas-accessor.js';
 
 ## Checklist
 
-- [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types
+- [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (`.transform()` works on input and is forbidden in output)
 - [ ] Optional nested objects: handler guards for empty inner values from form-based clients; validators accept an empty literal when form clients may submit it
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage

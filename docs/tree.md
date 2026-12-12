@@ -1,6 +1,6 @@
 # usgs-water-mcp-server - Directory Structure
 
-Generated on: 2026-11-23 17:24:07
+Generated on: 2026-12-12 17:39:25
 
 ```text
 usgs-water-mcp-server/
@@ -326,20 +326,22 @@ usgs-water-mcp-server/
 │   │   ├── site-resolver.test.ts
 │   │   ├── statistic-codes.test.ts
 │   │   └── water-data-client.test.ts
-│   └── tools/
-│       ├── water-dataframe-describe.tool.test.ts
-│       ├── water-dataframe-drop.gate.test.ts
-│       ├── water-dataframe-drop.tool.test.ts
-│       ├── water-dataframe-query.tool.test.ts
-│       ├── water-find-sites.tool.test.ts
-│       ├── water-get-conditions.tool.test.ts
-│       ├── water-get-conditions.upstream.test.ts
-│       ├── water-get-readings.tool.test.ts
-│       ├── water-get-readings.upstream.test.ts
-│       ├── water-get-series.tool.test.ts
-│       ├── water-get-series.upstream.test.ts
-│       ├── water-get-site-data-catalog.tool.test.ts
-│       └── water-list-parameters.tool.test.ts
+│   ├── tools/
+│   │   ├── qualifiers.test.ts
+│   │   ├── water-dataframe-describe.tool.test.ts
+│   │   ├── water-dataframe-drop.gate.test.ts
+│   │   ├── water-dataframe-drop.tool.test.ts
+│   │   ├── water-dataframe-query.tool.test.ts
+│   │   ├── water-find-sites.tool.test.ts
+│   │   ├── water-get-conditions.tool.test.ts
+│   │   ├── water-get-conditions.upstream.test.ts
+│   │   ├── water-get-readings.tool.test.ts
+│   │   ├── water-get-readings.upstream.test.ts
+│   │   ├── water-get-series.tool.test.ts
+│   │   ├── water-get-series.upstream.test.ts
+│   │   ├── water-get-site-data-catalog.tool.test.ts
+│   │   └── water-list-parameters.tool.test.ts
+│   └── setup.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

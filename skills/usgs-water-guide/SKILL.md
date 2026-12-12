@@ -4,7 +4,7 @@ description: Gates and workflows for the water_* tools over USGS stream gages an
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -21,7 +21,7 @@ Not covered:
 
 | Identifier | Comes from | Goes to |
 |:--|:--|:--|
-| Site number (8–15 digits, a string with leading zeros; wells are usually 15) | water_find_sites | every site tool |
+| Site number (8–15 digits, usually 15 for wells) | water_find_sites | every site tool. Keep it as text. If a spreadsheet drops the first zero, a seven-digit input gets one zero back. Check the correction in `notice` and use the padded number in follow-ups |
 | `countyCd` (5-digit FIPS) | expanded water_find_sites rows: `stateCd` (2-digit FIPS) followed by `countyCd` (3 digits), e.g. `24` + `047` → `24047`; or a FIPS lookup outside this server | water_find_sites |
 | `stateCd` input (2 letters, `MD`) | the user | water_find_sites. The output `stateCd` is the FIPS number and is not accepted back |
 | `huc` (2 or 8 digits) | first 8 digits of a site's `hucCd` | water_find_sites |
@@ -47,11 +47,13 @@ Not covered:
 
 **Percentile classes are not floods or droughts.** `record-high` means at or above the 95th percentile of daily means for that calendar day, not a record and not flood stage. For "is the river high", rank discharge (00060); gage height (00065) often has no percentile record (`historicalContextStatus: "no_record"`).
 
-**Provisional values can change.** Recent values carry `P` and older reviewed values carry `A`; other codes such as `e` (estimated) can ride alongside (`A,e`). Say a recent value is provisional when it drives a conclusion, especially a claim about a record.
+**A reading can survive a failed ranking.** With `historicalContextStatus: "unavailable"`, report the measurement and use the row’s note to explain the missing comparison. Retry only when the note advises it. A conflict between percentiles and approved months can leave a reading unranked even when every request succeeded.
+
+**Read the approval and qualifiers together.** `P` means provisional and `A` approved. `e` means estimated. `R` means USGS revised the value after approval, so `A,e,R` describes an approved estimate that was later revised. Flag provisional values when they drive a conclusion, especially a record claim. Peaks have no approval status.
 
 **Find the parameter code at the site.** A water_list_parameters search for a property returns many codes; "turbidity" matches dozens across units and methods (JTU, NTU, FNU, lab, field). Read the site's unfiltered water_get_site_data_catalog page to see which code it actually reports (the Potomac at Little Falls reports turbidity as 63680, FNU). Then filter by that code. A search returns 25 entries a page: pass the response's `nextOffset` as `offset`, with the same query and limit, for the next page, or add words to narrow it.
 
-**A bounding box has no area limit.** A large box returns its matches 25 per response, or up to 500 with `limit` (`truncated`, `upstreamTotal`, `offset`); past 500, with DataCanvas enabled, the full set also stages as a table. Narrow with `siteType`, `parameterCd`, or `observedWithin` rather than by shrinking the box.
+**A bounding box has no area limit.** Use longitude first (`west,south,east,north`), with longitudes within ±180°, latitudes within ±90° and south ≤ north. Check the axis order on an empty search. A swapped box can still be valid. A large box returns its matches 25 per response, or up to 500 with `limit` (`truncated`, `upstreamTotal`, `offset`); past 500, with DataCanvas enabled, the full set also stages as a table. Narrow with `siteType`, `parameterCd`, or `observedWithin` rather than by shrinking the box.
 
 ## Time and record conventions
 
@@ -59,7 +61,8 @@ Not covered:
 - **water_get_series dates are site-local calendar days, and `endDate` is inclusive.** An instantaneous request for one date returns 00:00 through the last reading before midnight, local time.
 - **Daily values lag.** The newest daily value is from yesterday at best; today has no daily mean yet. Today's level comes from water_get_readings or an instantaneous series.
 - **Reporting intervals vary by site,** from every minute to hourly. A 5-minute gage produces 288 records a day and a 1-minute gage 1,440, so a few days of instantaneous data is usually staged rather than returned whole inline; check `truncated`.
-- **Catalog bounds are UTC and lag.** A current series' `endDate` can trail the latest reading by most of a day. A parameter can have several rows over time when a sensor was replaced: a discontinued row followed by a current one. "Since when" is the earliest `beginDate` across that parameter's rows, and gaps between rows are real gaps.
+- **Catalog bounds are UTC and can lag.** A current `endDate` can trail the latest reading by most of a day. For the earliest available observation, check `beginDate` across sensors and statistics. USGS retains provisional non-primary data (`primary: false`) for 120 days. The start of that window can move and tells you little about when the sensor was installed. `primary: null` leaves status unknown, including for field rows. Check the actual observations for gaps.
+- **A daily mean may end early.** When a default series has fewer records than another statistic, the notice identifies the alternative. If the question permits a different statistic, pass its `statCd` and `methodId` together. A median answers a different question from a mean. Counts include no-data records.
 
 ## Workflows
 
