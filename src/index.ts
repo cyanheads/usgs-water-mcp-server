@@ -40,6 +40,7 @@ const {
 await createApp({
   name: 'usgs-water-mcp-server',
   title: 'usgs-water-mcp-server',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   tools: [
     waterListParameters,
     waterFindSites,
