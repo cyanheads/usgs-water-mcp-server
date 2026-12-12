@@ -203,6 +203,8 @@ async function requestJson<S extends z.ZodType>(
         ctx,
         {
           headers,
+          // Only send the API key to the endpoint selected by the client.
+          redirect: keyConfigured ? 'manual' : 'follow',
           signal: attemptSignal,
           expectedStatuses: [400, 404, 422, 429],
           errorBodyLimit: ERROR_BODY_LIMIT_BYTES,

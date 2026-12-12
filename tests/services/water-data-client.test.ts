@@ -596,6 +596,31 @@ describe('USGS_API_KEY', () => {
     expect(water.requests[0]?.headers.get('user-agent')).toMatch(/^usgs-water-mcp-server\//);
   });
 
+  it('follows a redirect for an anonymous read', async () => {
+    water.route(
+      mlRoute(new Response(null, { status: 302, headers: { location: ML_ITEMS } }), true),
+      mlRoute(jsonResponse(ogcPage([{ id: 'USGS-01646500' }]))),
+    );
+    expect((await readPage()).features).toEqual([{ id: 'USGS-01646500' }]);
+    expect(water.requests).toHaveLength(2);
+  });
+
+  it('keeps keyed requests at their original endpoint', async () => {
+    await load({ USGS_API_KEY: KEY });
+    water.route(
+      mlRoute(new Response(null, { status: 302, headers: { location: ML_ITEMS } }), true),
+      mlRoute(jsonResponse(ogcPage([{ id: 'USGS-01646500' }]))),
+    );
+    const result = await outcomeOf(readPage());
+    expect(water.requests).toHaveLength(1);
+    expect(result).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'upstream_error', upstreamStatus: 302, retryable: false },
+      },
+    });
+  });
+
   it('sends the key as a header on every request and nowhere else', async () => {
     await load({ USGS_API_KEY: KEY });
     const { logger } = await import('@cyanheads/mcp-ts-core/utils');
