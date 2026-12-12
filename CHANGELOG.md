@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.8.0](changelog/0.8.x/0.8.0.md) — 2026-12-12 · ⚠️ Breaking
+
+Site lookups restore a missing leading zero, bounding boxes enforce coordinate limits, and daily series flag alternatives with more records.
+
 ## [0.7.0](changelog/0.7.x/0.7.0.md) — 2026-11-23 · ⚠️ Breaking
 
 Reads field measurements and annual peaks through water_get_series and the site data catalog, ranks up to 100 sites per water_get_conditions call, and stages series values as numbers. water_get_conditions output moves into conditions[]; staged value is DOUBLE.
