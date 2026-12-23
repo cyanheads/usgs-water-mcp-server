@@ -1,10 +1,12 @@
 /**
- * @fileoverview Tests for server config parsing — the WATER_DATAFRAME_DROP_ENABLED flag that gates
- * water_dataframe_drop. Each case loads the config module fresh, since getServerConfig() caches its
- * first parse for the life of the module.
+ * @fileoverview Tests for server config parsing — the default User-Agent, the
+ * WATER_DATAFRAME_DROP_ENABLED flag that gates water_dataframe_drop, and the optional API key. Each
+ * case loads the config module fresh, since getServerConfig() caches its first parse for the life of
+ * the module.
  * @module tests/config/server-config.test
  */
 
+import { readFileSync } from 'node:fs';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { captureError } from '../helpers/error-contract.js';
@@ -16,6 +18,25 @@ async function parseWithDropFlag(value: string | undefined) {
   const { getServerConfig } = await import('@/config/server-config.js');
   return getServerConfig();
 }
+
+describe('getServerConfig — USGS_USER_AGENT', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('defaults to the package version and contact URL', async () => {
+    const { version } = JSON.parse(
+      readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
+    ) as { version: string };
+    vi.resetModules();
+    vi.stubEnv('USGS_USER_AGENT', undefined);
+    const { getServerConfig } = await import('@/config/server-config.js');
+    expect(getServerConfig().userAgent).toBe(
+      `usgs-water-mcp-server/${version} (contact: https://github.com/cyanheads/usgs-water-mcp-server)`,
+    );
+  });
+});
 
 describe('getServerConfig — WATER_DATAFRAME_DROP_ENABLED', () => {
   afterEach(() => {
