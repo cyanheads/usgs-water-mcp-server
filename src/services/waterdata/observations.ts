@@ -94,11 +94,15 @@ const PEAK_PROPERTIES =
 
 const NullableText = z.string().nullish();
 const NullableInteger = z.number().int().nullish();
-// Rows carry an array of words; the OpenAPI document describes one string.
-const QualifierSchema = z.union([z.array(z.string()), z.string()]).nullish();
+/**
+ * Rows carry an array of words; the OpenAPI document describes one string. Some `continuous` rows
+ * carry `[null]`, an array that names no qualifier.
+ */
+const QualifierSchema = z.union([z.array(NullableText), z.string()]).nullish();
 
 function qualifierWords(qualifier: z.infer<typeof QualifierSchema>): string[] {
-  return typeof qualifier === 'string' ? [qualifier] : (qualifier ?? []);
+  const words = typeof qualifier === 'string' ? [qualifier] : (qualifier ?? []);
+  return words.filter((word) => typeof word === 'string');
 }
 
 function observationSchema(time: z.ZodType<string>) {

@@ -561,18 +561,36 @@ describe('getReadings', () => {
     expect(series.some((s) => obs.carriesValues(s))).toBe(false);
   });
 
-  it('normalizes a qualifier sent as one string', async () => {
+  /** Readings built from one captured row whose `qualifier` is replaced. */
+  function readingsWithQualifier(qualifier: unknown) {
     const row = features('observations-continuous-parameter-in.json')[0]!;
     water.route(
       resolverRoute(),
       ogcRoute('time-series-metadata', () => jsonResponse(ogcPage([]))),
       ogcRoute('continuous', () =>
-        jsonResponse(ogcPage([{ ...row, properties: { ...row.properties, qualifier: 'ICE' } }])),
+        jsonResponse(ogcPage([{ ...row, properties: { ...row.properties, qualifier } }])),
       ),
       catalogRoute(),
     );
-    const [series] = await obs.getReadings({ sites: ['01646500'] }, request('getReadings'));
-    expect(series?.values[0]?.qualifiers).toEqual(['P', 'Ice']);
+    return obs.getReadings({ sites: ['01646500'] }, request('getReadings'));
+  }
+
+  it.each([
+    ['one string', 'ICE', ['P', 'Ice']],
+    ['no qualifier', null, ['P']],
+    ['an empty list', [], ['P']],
+    ['a list holding only null', [null], ['P']],
+    ['a null between words', ['ICE', null, 'ESTIMATED'], ['P', 'Ice', 'e']],
+  ])('reads a qualifier sent as %s', async (_case, qualifier, expected) => {
+    const [series] = await readingsWithQualifier(qualifier);
+    expect(series?.values).toHaveLength(1);
+    expect(series?.values[0]?.qualifiers).toEqual(expected);
+  });
+
+  it('still refuses a qualifier list holding something other than words', async () => {
+    await expect(readingsWithQualifier(['ICE', 7])).rejects.toThrow(
+      /unexpected response.*qualifier/,
+    );
   });
 
   it('returns nothing and asks nothing more when no site resolves', async () => {
@@ -1722,6 +1740,20 @@ describe('getSeries — field', () => {
       catalogRoute(),
     );
   }
+
+  it('reads a measurement whose qualifier list holds only null', async () => {
+    const row = features('field-measurements-400954074302001.json').find(
+      (f) => f.properties.parameter_code === '72019',
+    )!;
+    wellRoutes(() =>
+      jsonResponse(ogcPage([{ ...row, properties: { ...row.properties, qualifier: [null] } }])),
+    );
+    const [depth] = await obs.getSeries(well, request('getSeries'));
+    expect(depth?.values).toHaveLength(1);
+    expect(depth?.values[0]?.qualifiers).toEqual([
+      row.properties.approval_status === 'Approved' ? 'A' : 'P',
+    ]);
+  });
 
   it('returns the well’s six depth-to-water measurements: the newest on the site clock, a bare date where no time is recorded', async () => {
     water.route(
