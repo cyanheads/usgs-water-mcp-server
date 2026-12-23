@@ -1,6 +1,6 @@
 # usgs-water-mcp-server - Directory Structure
 
-Generated on: 2026-12-12 17:58:12
+Generated on: 2026-12-23 19:57:19
 
 ```text
 usgs-water-mcp-server/
@@ -178,6 +178,7 @@ usgs-water-mcp-server/
 │   │       ├── cql2-text.ts
 │   │       ├── curated-parameters.ts
 │   │       ├── day-statistics.ts
+│   │       ├── empty-series.ts
 │   │       ├── input-schemas.ts
 │   │       ├── observation-series.ts
 │   │       ├── observations.ts
@@ -317,6 +318,8 @@ usgs-water-mcp-server/
 │   │   ├── canvas-table-name.test.ts
 │   │   ├── cql2-text.test.ts
 │   │   ├── day-statistics.test.ts
+│   │   ├── empty-series.test.ts
+│   │   ├── input-schemas.test.ts
 │   │   ├── observation-series.test.ts
 │   │   ├── observations.test.ts
 │   │   ├── parameter-catalog.test.ts
@@ -366,6 +369,7 @@ usgs-water-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

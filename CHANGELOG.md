@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.8.1](changelog/0.8.x/0.8.1.md) — 2026-12-23
+
+Empty water_get_series results say why, USGS-prefixed site numbers and common input names are accepted, and a null qualifier no longer fails a read.
+
 ## [0.8.0](changelog/0.8.x/0.8.0.md) — 2026-12-12 · ⚠️ Breaking
 
 Site lookups restore a missing leading zero, bounding boxes enforce coordinate limits, and daily series flag alternatives with more records.
