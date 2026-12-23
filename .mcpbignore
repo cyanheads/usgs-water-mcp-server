@@ -37,4 +37,4 @@
 /tsconfig*.json
 /vitest.config.ts
 /.DS_Store
-/.tsbuildinfo
+/.tsbuildinfo*
