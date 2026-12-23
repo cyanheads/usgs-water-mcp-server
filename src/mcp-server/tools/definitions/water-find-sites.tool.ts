@@ -35,6 +35,7 @@ import {
   type FindSitesParams,
   findSites,
 } from '@/services/waterdata/site-discovery.js';
+import { stateFipsCode, statePostalCode } from '@/services/waterdata/state-fips-codes.js';
 import { startRequest } from '@/services/waterdata/water-data-client.js';
 import { classifyWaterDataFailure } from '@/services/waterdata/water-data-errors.js';
 
@@ -79,29 +80,40 @@ type SiteTableRow = Record<keyof typeof SITE_TABLE_COLUMNS, string | number | nu
 /**
  * Exactly one geographic scope per call. The OGC collections would take several at once, or none
  * — a walk of the whole national network, which has no area cap — so the rule keeps every call
- * bounded and every filter set with one reading.
+ * bounded and every filter set with one reading. A `stateCd` that contains every `countyCd` repeats
+ * a scope the county codes already carry, so that pair still has one reading: the counties.
  */
 const MAJOR_FILTERS = ['bbox', 'stateCd', 'countyCd', 'huc'] as const;
+
+/**
+ * The county codes that lie outside `stateCd`, each once, in input order. A 5-digit county code
+ * opens with its state's FIPS code. Undefined when `stateCd` is no state or territory.
+ */
+function countiesOutside(stateCd: string, countyCd: string): string[] | undefined {
+  const fips = stateFipsCode(stateCd);
+  if (!fips) return;
+  return [...new Set(countyCd.split(','))].filter((county) => !county.startsWith(fips));
+}
 
 const NO_SITES_RECOVERY =
   'Broaden the bounding box, widen or drop observedWithin, remove parameterCd, hasDataTypeCd, or siteType filters, or try a different state/HUC.';
 
 export const waterFindSites = tool('water_find_sites', {
   description:
-    'Find USGS water monitoring sites by bounding box, state, county, or HUC watershed code, filtered by site type and parameter availability. Returns site numbers, names, coordinates, types, altitude, the UTC time each site last reported (lastObservedAt), and (in expanded mode) drainage area. Call this first — water_get_readings, water_get_series, and water_get_conditions all require a site number. Supply exactly one major filter — bbox, stateCd, countyCd, or huc; siteType, parameterCd, hasDataTypeCd, and observedWithin only narrow within it and cannot stand alone. parameterCd and hasDataTypeCd match sites that have ever reported, discontinued ones included; set observedWithin to keep only sites reporting now. Page through matches with limit/offset (default 25 per page, at most 500); truncated=true means matches remain after the returned window and upstreamTotal holds the full count. When the match set exceeds 500 and DataCanvas is enabled, the complete set also stages to a canvas (canvas_id/table_name) — inspect it with water_dataframe_describe, then retrieve it with water_dataframe_query.',
+    'Find USGS water monitoring sites by bounding box, state, county, or HUC watershed code, filtered by site type and parameter availability. Returns site numbers, names, coordinates, types, altitude, the UTC time each site last reported (lastObservedAt), and (in expanded mode) drainage area. Call this first — water_get_readings, water_get_series, and water_get_conditions all require a site number. Supply exactly one major filter — bbox, stateCd, countyCd, or huc (a stateCd that contains every countyCd may accompany it and adds nothing); siteType, parameterCd, hasDataTypeCd, and observedWithin only narrow within it and cannot stand alone. parameterCd and hasDataTypeCd match sites that have ever reported, discontinued ones included; set observedWithin to keep only sites reporting now. Page through matches with limit/offset (default 25 per page, at most 500); truncated=true means matches remain after the returned window and upstreamTotal holds the full count. When the match set exceeds 500 and DataCanvas is enabled, the complete set also stages to a canvas (canvas_id/table_name) — inspect it with water_dataframe_describe, then retrieve it with water_dataframe_query.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     bbox: BboxSchema.optional().describe(
-      'Bounding box as "west,south,east,north" in decimal degrees (e.g. "-77.5,38.5,-76.5,39.5" for the DC metro area). Use longitudes from -180 to 180 and latitudes from -90 to 90, with south no greater than north. One of the four major filters — bbox, stateCd, countyCd, and huc are mutually exclusive with each other, and exactly one must be supplied.',
+      'Bounding box as "west,south,east,north" in decimal degrees (e.g. "-77.5,38.5,-76.5,39.5" for the DC metro area). Use longitudes from -180 to 180 and latitudes from -90 to 90, with south no greater than north. One of the four major filters — bbox, stateCd, countyCd, and huc are mutually exclusive with each other, and exactly one must be supplied; the only pair accepted is a stateCd that contains every countyCd.',
     ),
     stateCd: StateCdSchema.optional().describe(
-      '2-letter US state or territory postal code, any case (e.g. "VA", "wa", "PR"). Returns all sites in the state for the given filters. Major filter — supply exactly one of bbox, stateCd, countyCd, huc.',
+      '2-letter US state or territory postal code, any case (e.g. "VA", "wa", "PR"). Returns all sites in the state for the given filters. Major filter — supply exactly one of bbox, stateCd, countyCd, huc. Not needed with countyCd: a stateCd that contains every county sent is accepted and changes nothing, and any other is rejected.',
     ),
     countyCd: CountyCdSchema.optional().describe(
-      'FIPS county code(s) as bare 5-digit numbers — state and county digits concatenated, no separator (e.g. "51013" for Arlington, VA). Comma-separate up to 20 (e.g. "51059,51061"). The 5 digits already encode the state, so the code stands alone. Major filter — supply exactly one of bbox, stateCd, countyCd, huc.',
+      'FIPS county code(s) as bare 5-digit numbers — state and county digits concatenated, no separator (e.g. "51013" for Arlington, VA). Comma-separate up to 20 (e.g. "51059,51061"). The 5 digits already encode the state, so the code stands alone. Major filter — supply exactly one of bbox, stateCd, countyCd, huc; a stateCd that contains every county sent may accompany it and changes nothing.',
     ),
     huc: HucSchema.optional().describe(
-      'Hydrologic Unit Code (HUC) scoping results to a watershed: a 2-digit region (e.g. "02" for the Mid-Atlantic) or an 8-digit subbasin (e.g. "02070008" for the Middle Potomac). Matches every site whose HUC starts with it. Major filter — supply exactly one of bbox, stateCd, countyCd, huc.',
+      'Hydrologic Unit Code (HUC) scoping results to a watershed: a 2-digit region (e.g. "02" for the Mid-Atlantic) or an 8-digit subbasin (e.g. "02070008" for the Middle Potomac). Matches every site whose HUC starts with it. Major filter — supply exactly one of bbox, stateCd, countyCd, huc (the only pair accepted is a stateCd that contains every countyCd).',
     ),
     siteType: z
       .string()
@@ -148,6 +160,7 @@ export const waterFindSites = tool('water_find_sites', {
       `Canvas ID from a prior call to add this match set as a table on an existing canvas rather than creating a new one. Each distinct filter set gets its own table name, so re-running the identical query replaces its own table while a different query adds another alongside it. Applies only when the match set exceeds ${SITE_CAP} sites and DataCanvas is enabled. Omit to start a fresh canvas.`,
     ),
   }),
+  inputAliases: { state: 'stateCd', county: 'countyCd', hucCd: 'huc', huc_cd: 'huc' },
   output: z.object({
     sites: z
       .array(
@@ -267,7 +280,7 @@ export const waterFindSites = tool('water_find_sites', {
       .string()
       .optional()
       .describe(
-        'Advisory about the returned window: the staged canvas and how to read it, the filters to narrow by, the window actually returned, the valid offset range when the request landed past the end of the match set, or the fact that a supplied canvas_id went unused because nothing was staged.',
+        'Advisory about the search and the returned window: a stateCd dropped because the countyCd sent with it already names its state, the staged canvas and how to read it, the filters to narrow by, the window actually returned, the valid offset range when the request landed past the end of the match set, or the fact that a supplied canvas_id went unused because nothing was staged.',
       ),
   },
 
@@ -306,9 +319,9 @@ export const waterFindSites = tool('water_find_sites', {
     {
       reason: 'conflicting_major_filters',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'More than one of bbox, stateCd, countyCd, and huc was supplied. The tool takes exactly one per call.',
+      when: 'More than one of bbox, stateCd, countyCd, and huc was supplied, and the pair was not a stateCd that contains every countyCd. The tool takes exactly one per call.',
       recovery:
-        'Keep the single filter that matches the intended scope and drop the others — a 5-digit countyCd already encodes its state, so stateCd adds nothing beside it.',
+        'Keep the single filter that matches the intended scope and drop the others — a 5-digit countyCd already encodes its state, so even a stateCd that contains every county adds nothing beside it.',
     },
     {
       reason: 'invalid_request',
@@ -354,22 +367,49 @@ export const waterFindSites = tool('water_find_sites', {
     },
   ],
 
-  async handler(input, ctx) {
+  async handler(raw, ctx) {
     // The single-scope rule cannot live on the schema: a Zod refinement rejects at the SDK edge as
     // the generic invalid_arguments, bypassing errors[] and its authored recovery hints.
-    const majors = MAJOR_FILTERS.filter((field) => input[field] !== undefined);
+    const majors = MAJOR_FILTERS.filter((field) => raw[field] !== undefined);
     if (majors.length === 0) {
       throw ctx.fail(
         'missing_major_filter',
         'A geographic filter is required: supply exactly one of bbox, stateCd, countyCd, or huc.',
       );
     }
-    if (majors.length > 1) {
+    const statePair =
+      majors.length === 2 && raw.stateCd !== undefined && raw.countyCd !== undefined
+        ? { state: raw.stateCd.toUpperCase(), outside: countiesOutside(raw.stateCd, raw.countyCd) }
+        : undefined;
+    if (majors.length > 1 && !statePair) {
       throw ctx.fail(
         'conflicting_major_filters',
         `water_find_sites takes one major filter per call; this call sent ${majors.length}: ${majors.join(', ')}.`,
       );
     }
+    if (statePair?.outside?.length) {
+      const { state, outside } = statePair;
+      const placed = outside.map((county) => {
+        const holder = statePostalCode(county.slice(0, 2));
+        return holder ? `${county} is in ${holder}, not ${state}` : `${county} is not in ${state}`;
+      });
+      throw ctx.fail(
+        'conflicting_major_filters',
+        `stateCd and countyCd name different areas (${placed.join('; ')}).`,
+        {
+          recovery: {
+            hint: `Drop stateCd to search the counties as sent, drop countyCd to search all of ${state}, or correct the county codes: ${state} counties start with ${stateFipsCode(state)}.`,
+          },
+        },
+      );
+    }
+    /**
+     * A state that contains every county is dropped here, so the call is the countyCd-only call
+     * throughout — query, filter echo, staged table. An unknown stateCd is kept instead: the
+     * service refuses it as it does without a countyCd, naming the value.
+     */
+    const redundantState = statePair?.outside && statePair.state;
+    const input = redundantState ? { ...raw, stateCd: undefined } : raw;
 
     /**
      * Every input that changes what lands on canvas. Doubles as the filter enrichment below and as
@@ -496,6 +536,11 @@ export const waterFindSites = tool('water_find_sites', {
     const nextPage = truncated ? ' Advance offset by limit for the next page.' : '';
     const pageRange = `sites ${input.offset + 1} to ${input.offset + page.length} of ${upstreamTotal}`;
     const notices: string[] = [];
+    if (redundantState) {
+      notices.push(
+        `Searched by countyCd alone; stateCd was not needed, because every county sent is in ${redundantState}.`,
+      );
+    }
     if (page.length === 0) {
       // Distinct from no_sites_found: the filters matched upstream, the requested window just
       // starts past the end of the match set.

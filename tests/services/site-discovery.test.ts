@@ -938,6 +938,52 @@ describe('water_find_sites on the OGC collections', () => {
     expect(rendered).toContain('**Last observed:** 2019-05-09T16:45:00.000Z');
   });
 
+  it('refuses an unknown stateCd the same way with and without a countyCd, before any request', async () => {
+    const alone = await runToolContract(tool, { stateCd: 'ZZ' });
+    const paired = await runToolContract(tool, { stateCd: 'ZZ', countyCd: '41047' });
+    expect(paired.structuredContent).toEqual(alone.structuredContent);
+    expect(paired.structuredContent).toMatchObject({
+      error: {
+        message: 'stateCd "ZZ" is not a US state or territory postal code.',
+        data: { reason: 'invalid_request' },
+      },
+    });
+    expect(water.requests).toHaveLength(0);
+  });
+
+  it('sends the countyCd query alone when stateCd contains the counties (#74)', async () => {
+    const routes = () => [
+      serve('monitoring-locations', fixture('sites-county-51013-51510-locations.json')),
+      ...['latest-continuous', 'latest-daily', 'latest-field-measurements'].map((c) =>
+        serve(c, EMPTY),
+      ),
+    ];
+    water.route(...routes());
+    const alone = await runToolContract(tool, { countyCd: '51013,51510' });
+    const sent = water.requests.map((r) => r.url.href).sort();
+    const paired = await runToolContract(tool, { stateCd: 'VA', countyCd: '51013,51510' });
+    expect(
+      water.requests
+        .slice(sent.length)
+        .map((r) => r.url.href)
+        .sort(),
+    ).toEqual(sent);
+    const { notice, ...rest } = paired.structuredContent as Record<string, unknown>;
+    const { notice: windowNotice, ...expected } = alone.structuredContent as Record<
+      string,
+      unknown
+    >;
+    expect(rest).toEqual(expected);
+    expect(notice).toBe(
+      [
+        'Searched by countyCd alone; stateCd was not needed, because every county sent is in VA.',
+        windowNotice,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    );
+  });
+
   it('refuses an unsupported hasDataTypeCd with the accepted codes on both surfaces', async () => {
     const result = await runToolContract(tool, { stateCd: 'MD', hasDataTypeCd: 'qw' });
     expect(result.structuredContent).toMatchObject({

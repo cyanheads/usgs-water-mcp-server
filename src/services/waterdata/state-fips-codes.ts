@@ -79,6 +79,15 @@ const STATE_FIPS_CODES: ReadonlyMap<string, string> = new Map([
   ['WQ', '79'], // Wake Island
 ]);
 
+const POSTAL_CODES: ReadonlyMap<string, string> = new Map(
+  [...STATE_FIPS_CODES].map(([postalCode, fips]) => [fips, postalCode]),
+);
+
+/** The postal code for a two-digit FIPS state code (`24` → `MD`); undefined for an unknown code. */
+export function statePostalCode(fips: string): string | undefined {
+  return POSTAL_CODES.get(fips);
+}
+
 /** The FIPS state code for a postal code in any case (`md` → `24`); undefined for an unknown code. */
 export function stateFipsCode(postalCode: string): string | undefined {
   return STATE_FIPS_CODES.get(postalCode.toUpperCase());

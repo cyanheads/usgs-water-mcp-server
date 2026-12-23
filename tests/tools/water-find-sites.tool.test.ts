@@ -450,8 +450,7 @@ describe('waterFindSites', () => {
   });
 
   it('echoes countyCd in both filter enrichment and the rendered trailer', async () => {
-    // countyCd stands alone — its 5 FIPS digits already encode the state, and NWIS rejects it
-    // paired with stateCd (#36).
+    // countyCd stands alone — its 5 FIPS digits already encode the state (#36).
     mockFindSites.mockResolvedValue(MOCK_SITES);
     const ctx = createMockContext({ errors: waterFindSites.errors });
     const input = waterFindSites.input.parse({ countyCd: '51013', siteType: 'ST' });
@@ -510,7 +509,7 @@ describe('waterFindSites', () => {
 
     it('fails with conflicting_major_filters naming the fields that were sent', async () => {
       const error = await contractError(waterFindSites, {
-        stateCd: 'PA',
+        huc: '02050106',
         countyCd: '42043',
         siteType: 'ST',
       });
@@ -522,8 +521,7 @@ describe('waterFindSites', () => {
           recovery: recovery('conflicting_major_filters'),
         },
       });
-      expect(error.message).toContain('stateCd');
-      expect(error.message).toContain('countyCd');
+      expect(error.message).toContain('countyCd, huc');
       expect(mockFindSites).not.toHaveBeenCalled();
     });
 
@@ -585,6 +583,133 @@ describe('waterFindSites', () => {
       const entry = waterFindSites.errors!.find((e) => e.reason === 'invalid_request')!;
       expect(`${entry.when} ${entry.recovery}`).not.toMatch(/names the field/i);
     });
+  });
+
+  describe('a stateCd beside the countyCd it contains (#74)', () => {
+    const REDUNDANT = 'stateCd was not needed';
+
+    async function find(args: Record<string, unknown>, sites = MOCK_SITES) {
+      mockFindSites.mockClear();
+      mockFindSites.mockResolvedValue(sites);
+      const { registerTable } = stageCanvas();
+      const result = await runToolContract(waterFindSites, args);
+      return {
+        params: mockFindSites.mock.calls[0]?.[0],
+        structured: result.structuredContent as Record<string, unknown> & { notice?: string },
+        table: registerTable.mock.calls[0]?.[0],
+        text: allText(result.content),
+      };
+    }
+
+    it.each([
+      [{ stateCd: 'OR', countyCd: '41047' }, '41047'],
+      [{ stateCd: 'or', countyCd: '41047,41051' }, '41047,41051'],
+      [{ stateCd: 'PR', countyCd: '72127' }, '72127'],
+      [{ state: 'OR', county: '41047' }, '41047'],
+    ])('searches by county alone for %o, and says so', async (args, countyCd) => {
+      const alone = await find({ countyCd, siteType: 'ST' }, makeSites(501));
+      const paired = await find({ ...args, siteType: 'ST' }, makeSites(501));
+      expect(paired.params).toEqual({ countyCd, siteType: 'ST', siteOutput: 'basic' });
+      expect(paired.params).toEqual(alone.params);
+      expect(paired.table).toBe(alone.table);
+      expect(paired.structured.filters).toEqual(alone.structured.filters);
+      expect(paired.structured.notice).toContain(REDUNDANT);
+      expect(paired.structured.notice).toContain(alone.structured.notice);
+      expect(paired.text).toContain(`countyCd=${countyCd}, siteType=ST, siteOutput=basic`);
+      expect(paired.text).not.toContain('state=');
+      expect(paired.text.split(REDUNDANT)).toHaveLength(2);
+      expect(alone.structured.notice).not.toContain(REDUNDANT);
+    });
+
+    it.each([
+      ['another state’s county', 'WA', '41047', ['41047 is in OR, not WA'], []],
+      ['one county of several outside', 'OR', '41047,53033', ['53033 is in WA, not OR'], ['41047']],
+      ['a repeated outside county', 'wa', '41047,41047', ['(41047 is in OR, not WA)'], []],
+      [
+        'a county with no known state',
+        'WA',
+        '99001,06001',
+        ['99001 is not in WA', '06001 is in CA, not WA'],
+        [],
+      ],
+    ])('still conflicts for %s', async (_case, stateCd, countyCd, named, unnamed) => {
+      const error = await contractError(waterFindSites, { stateCd, countyCd });
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'conflicting_major_filters' },
+      });
+      for (const phrase of named) expect(error.message).toContain(phrase);
+      for (const phrase of unnamed) expect(error.message).not.toContain(phrase);
+      expect(mockFindSites).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ bbox: '-123,45,-122,46', stateCd: 'OR' }, 'bbox, stateCd'],
+      [{ bbox: '-123,45,-122,46', countyCd: '41047' }, 'bbox, countyCd'],
+      [{ bbox: '-123,45,-122,46', huc: '17090003' }, 'bbox, huc'],
+      [{ stateCd: 'OR', huc: '17090003' }, 'stateCd, huc'],
+      [{ countyCd: '41047', huc: '17090003' }, 'countyCd, huc'],
+      [{ stateCd: 'OR', countyCd: '41047', huc: '17090003' }, 'stateCd, countyCd, huc'],
+      [{ bbox: '-123,45,-122,46', stateCd: 'OR', countyCd: '41047' }, 'bbox, stateCd, countyCd'],
+    ])('still conflicts for %o', async (args, fields) => {
+      const error = await contractError(waterFindSites, args);
+      expect(error).toMatchObject({
+        data: {
+          reason: 'conflicting_major_filters',
+          recovery: recovery('conflicting_major_filters'),
+        },
+      });
+      expect(error.message).toContain(`: ${fields}.`);
+      expect(mockFindSites).not.toHaveBeenCalled();
+    });
+
+    it('states the exception wherever it states the rule', () => {
+      const entry = waterFindSites.errors!.find((e) => e.reason === 'conflicting_major_filters')!;
+      const { bbox, stateCd, countyCd, huc } = waterFindSites.input.shape;
+      for (const text of [
+        waterFindSites.description,
+        bbox.description,
+        stateCd.description,
+        countyCd.description,
+        huc.description,
+        entry.when,
+        entry.recovery,
+      ]) {
+        expect(text).toMatch(/a stateCd that contains every county/);
+      }
+    });
+  });
+
+  describe('names this server gives the filters elsewhere (#76)', () => {
+    it.each([
+      ['state', 'WA', 'stateCd'],
+      ['county', '53033', 'countyCd'],
+      ['hucCd', '17110013', 'huc'],
+      ['huc_cd', '17110013', 'huc'],
+    ])('takes %s as %s', async (alias, value, target) => {
+      mockFindSites.mockResolvedValue(MOCK_SITES);
+      const result = await runToolContract(waterFindSites, { [alias]: value });
+      expect(result.isError).toBeFalsy();
+      expect(mockFindSites.mock.calls[0]?.[0]).toEqual({ [target]: value, siteOutput: 'basic' });
+      expect(result.structuredContent).toMatchObject({ filters: { [target]: value } });
+    });
+
+    it.each([
+      [{ state: 'Virginia' }, 'stateCd'],
+      [{ state: '51' }, 'stateCd'],
+      [{ county: '013' }, 'countyCd'],
+      [{ county: 'Arlington' }, 'countyCd'],
+      [{ hucCd: '171100130001' }, 'huc'],
+      [{ state: 'WA', stateCd: 'WA' }, 'stateCd'],
+    ] as [Record<string, string>, string][])(
+      'keeps the value rules of the filter for %o',
+      async (args, target) => {
+        const result = await runToolContract(waterFindSites, args);
+        expect(result.isError).toBe(true);
+        expect(allText(result.content)).toContain(target);
+        expect(mockFindSites).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('limit / offset paging (#29)', () => {
