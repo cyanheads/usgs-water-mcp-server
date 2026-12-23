@@ -10,8 +10,9 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   ParameterCdSchema,
   PeriodSchema,
+  SITES_ALIASES,
+  SiteNumberNoticeSchema,
   SiteNumberSchema,
-  SitePaddingNoticeSchema,
 } from '@/services/waterdata/input-schemas.js';
 import { QualifierSchema } from '@/services/waterdata/observation-series.js';
 import { carriesValues, getReadings } from '@/services/waterdata/observations.js';
@@ -145,6 +146,7 @@ export const waterGetReadings = tool('water_get_readings', {
       `ISO 8601 duration for the lookback period (e.g. "PT2H" = last 2 hours, "P1D" = last 1 day, "P7D" = last 7 days). Default: "PT2H" (last 2 hours of readings). Widening it raises totalValues, but each series still returns only its ${VALUES_PER_SERIES_CAP} most recent records — use water_get_series to retrieve a full series. At most 1,100 days (e.g. "P3Y"); a longer period is refused upstream.`,
     ),
   }),
+  inputAliases: SITES_ALIASES,
   output: z.object({
     readings: z
       .array(
@@ -185,7 +187,7 @@ export const waterGetReadings = tool('water_get_readings', {
   }),
 
   enrichment: {
-    notice: SitePaddingNoticeSchema,
+    notice: SiteNumberNoticeSchema,
     query: z
       .object({
         sites: z

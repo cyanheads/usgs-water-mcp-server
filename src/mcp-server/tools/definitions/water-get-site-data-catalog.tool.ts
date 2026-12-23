@@ -8,9 +8,10 @@ import { escapeHtml } from '@cyanheads/mcp-ts-core/utils';
 import {
   canonicalSiteNumber,
   ParameterCdSchema,
+  SITE_ALIASES,
+  SiteNumberNoticeSchema,
   SiteNumberSchema,
-  SitePaddingNoticeSchema,
-  sitePaddingNotice,
+  siteNumberNotice,
 } from '@/services/waterdata/input-schemas.js';
 import { getSiteDataCatalog } from '@/services/waterdata/site-data-catalog.js';
 
@@ -42,7 +43,7 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
         z.enum(['daily', 'instantaneous', 'field', 'peak']).optional(),
       )
       .describe(
-        'Limit to one series type: Daily computations, Points/Instantaneous computations, field-measurement series, or annual-peak series (computation Max At Event Time). Omit to include every series.',
+        'Limit to one series type: daily (computation period Daily), instantaneous (computation period Points), field-measurement series, or annual-peak series (computation Max At Event Time) under any period but Points. Omit to include every series.',
       ),
     limit: z
       .number()
@@ -61,6 +62,7 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
         'Opaque nextCursor from the previous page; keep site, parameterCd, seriesType, and limit unchanged.',
       ),
   }),
+  inputAliases: SITE_ALIASES,
   output: z.object({
     siteNumber: z.string().describe('USGS site number, preserving leading zeros.'),
     siteName: z.string().nullable().describe('Upstream site name, or null when unavailable.'),
@@ -120,7 +122,7 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
               .string()
               .nullable()
               .describe(
-                'Raw upstream computation (e.g. Mean, Instantaneous, Max At Event Time), or null; null on a field row.',
+                'Raw upstream computation (e.g. Mean, Instantaneous, Decumulated, Max At Event Time), or null; null on a field row.',
               ),
             readingType: z
               .string()
@@ -132,7 +134,7 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
               .enum(['daily', 'instantaneous', 'field', 'peak'])
               .nullable()
               .describe(
-                'daily for Daily; instantaneous for Points with Instantaneous; field for a field-measurement series; peak for the Max At Event Time computation (annual peaks); null otherwise. Pass it as the water_get_series seriesType.',
+                'daily for the Daily period; instantaneous for the Points period, whatever the computation (Decumulated precipitation included); field for a field-measurement series; peak for the Max At Event Time computation (annual peaks) under any other period; null otherwise. Pass it as the water_get_series seriesType.',
               ),
           })
           .describe('One distinct sensor/statistic metadata record.'),
@@ -145,7 +147,7 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
       .nullable()
       .describe('Continuation for the same filters and limit, or null when no next page exists.'),
   }),
-  enrichment: { notice: SitePaddingNoticeSchema },
+  enrichment: { notice: SiteNumberNoticeSchema },
   errors: [
     {
       reason: 'not_found',
@@ -180,7 +182,7 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
     },
   ],
   handler(input, ctx) {
-    const notice = sitePaddingNotice([input.site]);
+    const notice = siteNumberNotice([input.site]);
     if (notice) ctx.enrich.notice(notice);
     return getSiteDataCatalog({ ...input, site: canonicalSiteNumber(input.site) }, ctx);
   },

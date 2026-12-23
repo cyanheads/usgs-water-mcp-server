@@ -585,6 +585,49 @@ describe('water_get_readings over captured Water Data responses', () => {
       }
     });
 
+    it('reads one site once from its prefixed, short and spaced spellings', async () => {
+      water.route(...upstream());
+      const { result, text } = await readings({
+        sites: ['USGS-01646500', ' 1646500 ', '01646500', 'usgs 1646500'],
+        parameterCd: ['00060'],
+      });
+      expect(numbersAsked()).toEqual(['01646500']);
+      const notice =
+        'Removed the USGS prefix (USGS-01646500 → 01646500, usgs 1646500 → 01646500). Added a leading zero (1646500 → 01646500).';
+      expect(result.structuredContent).toMatchObject({
+        query: { sites: ['01646500'] },
+        readings: [{ siteNumber: '01646500' }],
+        notice,
+      });
+      expect(text.split(notice)).toHaveLength(2);
+    });
+
+    it.each(['site', 'siteNumber', 'siteNumbers', 'site_number', 'site_numbers', 'siteId'])(
+      'takes %s as sites, a lone string or a list (#76)',
+      async (alias) => {
+        water.route(...upstream());
+        for (const value of ['USGS-1646500', ['01646500', '1646500']]) {
+          const { result } = await readings({ [alias]: value, parameterCd: ['00060'] });
+          expect(result.structuredContent).toMatchObject({
+            query: { sites: ['01646500'] },
+            readings: [{ siteNumber: '01646500' }],
+          });
+        }
+      },
+    );
+
+    it('refuses an alias beside sites, and a comma-joined list under one', async () => {
+      const refused: Record<string, unknown>[] = [
+        { site: '01646500', sites: ['01638500'] },
+        { site: '01646500,01638500' },
+      ];
+      for (const args of refused) {
+        const { result } = await readings(args);
+        expect(result.isError).toBe(true);
+      }
+      expect(water.requests).toHaveLength(0);
+    });
+
     /** Each request from index `from` on as path plus sorted query, sorted. */
     const requestsSent = (from = 0) =>
       water.requests

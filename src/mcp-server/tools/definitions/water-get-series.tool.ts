@@ -20,17 +20,19 @@ import {
   sanitizeIdentifierToken,
   shortHash,
 } from '@/services/canvas/canvas-table-name.js';
+import { explainEmptySeries } from '@/services/waterdata/empty-series.js';
 import {
   canonicalSiteNumber,
   ParameterCdSchema,
+  SITE_ALIASES,
   SiteNumberSchema,
-  sitePaddingNotice,
+  siteNumberNotice,
 } from '@/services/waterdata/input-schemas.js';
 import { QualifierSchema } from '@/services/waterdata/observation-series.js';
 import { carriesValues, getSeries } from '@/services/waterdata/observations.js';
 import { startDeadline } from '@/services/waterdata/request-deadline.js';
 import { type ObservedSeries, SERIES_TYPES, type SeriesType } from '@/services/waterdata/types.js';
-import type { WaterDataRequest } from '@/services/waterdata/water-data-client.js';
+import { startRequest } from '@/services/waterdata/water-data-client.js';
 import { classifyWaterDataFailure } from '@/services/waterdata/water-data-errors.js';
 
 /**
@@ -224,27 +226,56 @@ function selectSeries(
   return { selected, withValues };
 }
 
-/** Compare individual series in service order. Unknown statistics can't establish a difference. */
+/** The first and last days a series carries a value on; undefined when it carries none. */
+function measuredSpan(series: ObservedSeries): { first: string; last: string } | undefined {
+  const measured = (v: { value: string }) => v.value !== '';
+  const first = series.values.find(measured)?.dateTime.slice(0, 10);
+  const last = series.values.findLast(measured)?.dateTime.slice(0, 10);
+  return first && last ? { first, last } : undefined;
+}
+
+/** "2 records in this range, with values from 2024-01-01 to 2024-01-02", as the notice counts a series. */
+function countAndSpan(
+  series: ObservedSeries,
+  where: string,
+  span: { first: string; last: string },
+) {
+  const count = series.values.length;
+  const days =
+    span.first === span.last
+      ? `a value only on ${span.first}`
+      : `values from ${span.first} to ${span.last}`;
+  return `${count} ${count === 1 ? 'record' : 'records'}${where}, with ${days}`;
+}
+
+/**
+ * Point at another daily statistic when the default stops short of it: more records, and values
+ * before the default's first or after its last. A statistic that only fills days inside the
+ * default's span adds no coverage worth switching statistics for. Among those that reach past it the
+ * most records wins, in service order on a tie. Unknown statistics can't establish a difference.
+ */
 function dailySelectionNotice(
   selected: ObservedSeries,
   withValues: ObservedSeries[],
-  lastDate: string,
 ): string | undefined {
-  if (!selected.statCd) return;
-  let alternative: ObservedSeries | undefined;
+  const span = measuredSpan(selected);
+  if (!selected.statCd || !span) return;
+  let alternative: { series: ObservedSeries; span: { first: string; last: string } } | undefined;
   for (const series of withValues) {
     if (
-      series.statCd &&
-      series.statCd !== selected.statCd &&
-      series.methodId &&
-      series.values.length > (alternative ?? selected).values.length
-    ) {
-      alternative = series;
-    }
+      !series.statCd ||
+      series.statCd === selected.statCd ||
+      !series.methodId ||
+      series.values.length <= (alternative?.series ?? selected).values.length
+    )
+      continue;
+    const reach = measuredSpan(series);
+    if (reach && (reach.first < span.first || reach.last > span.last))
+      alternative = { series, span: reach };
   }
   if (!alternative) return;
-  const count = selected.values.length;
-  return `Default daily ${statisticLabel(selected)} has ${count} ${count === 1 ? 'record' : 'records'} in this range. Its last record is dated ${lastDate}. ${statisticLabel(alternative)} has ${alternative.values.length} records. Counts include no-data records and do not imply continuous coverage. To select it, pass statCd="${alternative.statCd}" and methodId="${alternative.methodId}".`;
+  const { series } = alternative;
+  return `Default daily ${statisticLabel(selected)} has ${countAndSpan(selected, ' in this range', span)}. ${statisticLabel(series)} has ${countAndSpan(series, '', alternative.span)}. Counts include no-data records and do not imply continuous coverage. To select it, pass statCd="${series.statCd}" and methodId="${series.methodId}".`;
 }
 
 /** One-line label for a series, used when listing what a query offered. */
@@ -358,7 +389,7 @@ function recordDetails(v: z.infer<typeof ValueRecordSchema>): string {
 
 export const waterGetSeries = tool('water_get_series', {
   description:
-    'Get a time series for one USGS site and parameter over a date range, as time-ordered value records: daily values, instantaneous (~15-minute) readings, field measurements (values measured by hand on a site visit, such as a well’s groundwater level or a discharge measurement), or annual peaks. A site can hold several series for one query — one per daily statistic (mean, maximum, minimum), one per sensor (method), and one per field reading type; this returns one, reporting its statCd and methodId (its time-series ID), and lists the rest in otherSeries so any can be re-requested with the statCd and methodId inputs (methodId alone for a field or peak series). By default it returns the daily mean when one carries values, and the method with the most records. A notice flags a different daily statistic with more records when both selectors are omitted. Large sets (>500 records) return the most recent records inline with truncated=true — the last 500 without DataCanvas, and with DataCanvas enabled the complete series also spills to a canvas (canvas_id/table_name): inspect the staged table with water_dataframe_describe, then read the full series with water_dataframe_query. Use water_find_sites and water_list_parameters to resolve inputs; water_get_site_data_catalog lists a site’s series with their record bounds (beginDate/endDate), and a row’s timeSeriesId works as methodId.',
+    'Get a time series for one USGS site and parameter over a date range, as time-ordered value records: daily values, instantaneous (~15-minute) readings, field measurements (values measured by hand on a site visit, such as a well’s groundwater level or a discharge measurement), or annual peaks. A site can hold several series for one query — one per daily statistic (mean, maximum, minimum), one per sensor (method), and one per field reading type; this returns one, reporting its statCd and methodId (its time-series ID), and lists the rest in otherSeries so any can be re-requested with the statCd and methodId inputs (methodId alone for a field or peak series). By default it returns the daily mean when one carries values, and the method with the most records. When both selectors are omitted, a notice flags a different daily statistic that has more records and values before the default’s first or after its last. Large sets (>500 records) return the most recent records inline with truncated=true — the last 500 without DataCanvas, and with DataCanvas enabled the complete series also spills to a canvas (canvas_id/table_name): inspect the staged table with water_dataframe_describe, then read the full series with water_dataframe_query. Use water_find_sites and water_list_parameters to resolve inputs; water_get_site_data_catalog lists a site’s series with their record bounds (beginDate/endDate), and a row’s timeSeriesId works as methodId.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     site: SiteNumberSchema,
@@ -383,7 +414,7 @@ export const waterGetSeries = tool('water_get_series', {
       .string()
       .optional()
       .describe(
-        'Daily statistic to return, as a 5-digit USGS statistic code: "00003" mean, "00001" maximum, "00002" minimum. Omit for the mean when one carries values, otherwise the lowest-numbered statistic that has values; the response lists alternatives in otherSeries. Omit both selectors to see a notice when another measured statistic has more records. Daily series only — instantaneous values carry just "00000" ("00011", the statistic water_get_site_data_catalog lists on instantaneous rows, reads the same), and field and peak series carry no statistic, so any statCd fails for them.',
+        'Daily statistic to return, as a 5-digit USGS statistic code: "00003" mean, "00001" maximum, "00002" minimum. Omit for the mean when one carries values, otherwise the lowest-numbered statistic that has values; the response lists alternatives in otherSeries. Omit both selectors to see a notice when another statistic has more records and values outside the default’s first-to-last span. Daily series only — instantaneous values carry just "00000" ("00011", the statistic water_get_site_data_catalog lists on most instantaneous rows, reads the same), and field and peak series carry no statistic, so any statCd fails for them.',
       ),
     methodId: z
       .string()
@@ -395,6 +426,7 @@ export const waterGetSeries = tool('water_get_series', {
       'Canvas ID from a prior call to add this series as a table on an existing canvas rather than creating a new one. Each distinct site, parameter code, series type, date range, and selected statistic and method gets its own table name, so re-running the identical query replaces its own table while a different query adds another alongside it. Applies only when the series spills to a canvas. Omit to start a fresh canvas.',
     ),
   }),
+  inputAliases: { ...SITE_ALIASES, timeSeriesId: 'methodId', time_series_id: 'methodId' },
   output: z.object({
     siteNumber: z.string().describe('USGS site number (8–15 digits, e.g. "01646500").'),
     siteName: z.string().describe('Human-readable USGS site name.'),
@@ -516,7 +548,7 @@ export const waterGetSeries = tool('water_get_series', {
       .string()
       .optional()
       .describe(
-        'Site number padding, how to select a different daily statistic with more records than the default, how to read a staged table, how to recover truncated records, or why a supplied canvas_id went unused.',
+        'Site numbers looked up without their USGS prefix or with a leading zero added, how to select a different daily statistic whose values reach past the default’s, how to read a staged table, how to recover truncated records, or why a supplied canvas_id went unused.',
       ),
   },
 
@@ -536,7 +568,7 @@ export const waterGetSeries = tool('water_get_series', {
     {
       reason: 'no_data_for_range',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The site and parameter combination has no data in the requested date range.',
+      when: 'The query matched no records: no location has the site number, the site’s catalog lists no series of the parameter or holds it only under another series type or statistic, or the series has no records in the requested dates. The message and recovery name which, from one read of the site’s catalog; when that read fails they cover every case.',
       recovery:
         'Read the site’s record bounds with water_get_site_data_catalog (beginDate/endDate on each series row) and request a range inside them, or use seriesType="instantaneous" for recent data, seriesType="field" for values measured by hand (such as a well with no continuous sensor), or seriesType="peak" for annual peaks.',
     },
@@ -688,12 +720,7 @@ export const waterGetSeries = tool('water_get_series', {
       methodId,
     });
 
-    const request: WaterDataRequest = {
-      ctx,
-      deadline,
-      operation: 'water_get_series',
-      signal: ctx.signal,
-    };
+    const request = startRequest(ctx, 'water_get_series', deadline);
     let seriesList: ObservedSeries[];
     try {
       seriesList = await getSeries(
@@ -733,22 +760,37 @@ export const waterGetSeries = tool('water_get_series', {
         },
       );
     }
+    // An unknown site, a parameter the site holds under another series type or statistic, and dates
+    // without data all come back empty, so the site's catalog is read to tell them apart. `unread` is
+    // the message when it can't be.
+    const emptyResult = async (unread: string) => {
+      const reason = await explainEmptySeries(
+        {
+          site: input.site,
+          parameterCd: input.parameterCd,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          seriesType: input.seriesType,
+          statCd,
+          methodId,
+        },
+        request,
+      );
+      return reason
+        ? ctx.fail('no_data_for_range', reason.message, { recovery: { hint: reason.hint } })
+        : ctx.fail('no_data_for_range', unread);
+    };
     if (!ts) {
-      // An unknown site and a range with no data both return no series, and both map here: the
-      // range is the likelier fix, and the recovery points at the site's record bounds. A daily
-      // statCd the site publishes no series for comes back the same way.
       const statNote = statCd
         ? ` The site may also publish no daily statistic ${statCd} — omit statCd to see which statistics it returns.`
         : '';
-      throw ctx.fail(
-        'no_data_for_range',
+      throw await emptyResult(
         `No data returned for site ${input.site} parameter ${input.parameterCd} — site may not exist, or no data in the requested date range (${input.startDate} to ${input.endDate}).${statNote}`,
       );
     }
     const lastRecord = ts.values.at(-1);
     if (!lastRecord) {
-      throw ctx.fail(
-        'no_data_for_range',
+      throw await emptyResult(
         `No data for site ${input.site} parameter ${input.parameterCd} in the requested date range.`,
       );
     }
@@ -798,10 +840,10 @@ export const waterGetSeries = tool('water_get_series', {
 
     const selectionNotice =
       input.seriesType === 'daily' && !statCd && !methodId
-        ? dailySelectionNotice(ts, withValues, lastRecord.dateTime.slice(0, 10))
+        ? dailySelectionNotice(ts, withValues)
         : undefined;
     function emitNotice(canvasNotice: string | undefined) {
-      const notice = [sitePaddingNotice([raw.site]), selectionNotice, canvasNotice]
+      const notice = [siteNumberNotice([raw.site]), selectionNotice, canvasNotice]
         .filter(Boolean)
         .join(' ');
       if (notice) ctx.enrich.notice(notice);

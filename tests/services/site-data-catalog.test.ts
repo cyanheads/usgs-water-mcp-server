@@ -189,6 +189,29 @@ describe('site-series catalog', () => {
     expect(water.requests).toHaveLength(4);
   });
 
+  it('resumes from a site ID copied with its USGS prefix under the bare number', async () => {
+    serve((url) => (url.searchParams.get('offset') === null ? page1 : empty));
+    const args = { ...input, seriesType: 'daily' as const };
+    const first = await runToolContract(tool, { ...args, site: ' USGS-1646500 ' });
+    expect(first.structuredContent).toMatchObject({
+      siteNumber: '01646500',
+      notice: 'Removed the USGS prefix (USGS-1646500 → 01646500).',
+    });
+    expect(text(first.content).split('USGS-1646500 → 01646500')).toHaveLength(2);
+    const { nextCursor } = first.structuredContent as { nextCursor: string };
+    expect(await success({ ...args, site: '01646500', cursor: nextCursor })).toMatchObject({
+      series: [],
+    });
+  });
+
+  it.each(['siteNumber', 'site_number', 'siteId'])('takes %s as site (#76)', async (alias) => {
+    serve(() => page2);
+    const result = await runToolContract(tool, { [alias]: '01646500' } as never);
+    expect(result.structuredContent).toMatchObject({ siteNumber: '01646500' });
+    const both = await runToolContract(tool, { [alias]: '01646500', site: '01646500' } as never);
+    expect(both.isError).toBe(true);
+  });
+
   it('retains captured sensors, statistics, UTC bounds and sparse values on both surfaces', async () => {
     serve(() => ({ features: [...page1.features, ...page2.features], links: [] }));
     const result = await success({ site: '01646500' });
@@ -470,20 +493,21 @@ describe('site-series catalog', () => {
     expect(mapped.series.map((row) => row.seriesType)).toEqual([
       'daily',
       'instantaneous',
-      null,
+      'instantaneous',
       null,
       null,
     ]);
     expect(mapped.series[4]?.beginDate).toBeNull();
   });
 
-  it('sends both precise instantaneous filters', async () => {
+  it('filters instantaneous series on the Points period alone, as water_get_series reads them', async () => {
     serve((url) => {
       expect(url.searchParams.get('computation_period_identifier')).toBe('Points');
-      expect(url.searchParams.get('computation_identifier')).toBe('Instantaneous');
+      expect(url.searchParams.get('computation_identifier')).toBeNull();
       return empty;
     });
     await success({ ...input, seriesType: 'instantaneous' });
+    expect(metadataRequests()).toHaveLength(1);
   });
 
   it('reports unknown locations with recovery on both surfaces', async () => {
@@ -845,8 +869,8 @@ describe('field and peak series in the catalog', () => {
       },
     }));
     /**
-     * The seriesType "peak" filter and water_get_series' peak read both key on the computation
-     * alone, so a peak series filed under another period, or none, still lists as "peak".
+     * The seriesType "peak" filter leaves out only the Points period, so a peak series filed under
+     * any other period, or none, still lists as "peak".
      */
     const otherPeaks = (
       [
@@ -886,6 +910,35 @@ describe('field and peak series in the catalog', () => {
     // The peak row's ID is the time_series_id the peaks collection files the crest under.
     const [crest] = JSON.parse(waterDataFixture('peaks-01646500-00060-wy2025.json')).features;
     expect(result.series[1]?.timeSeriesId).toBe(crest.properties.time_series_id);
+  });
+
+  it('reads every Points row as "instantaneous", whatever its computation', async () => {
+    const points = [
+      'Instantaneous',
+      'Decumulated',
+      'Unknown',
+      'Mean',
+      '120DayHighMean',
+      'Max At Event Time',
+      null,
+    ];
+    serve(() => ({
+      features: points.map((computation, i) => ({
+        id: `points-${i}`,
+        properties: {
+          parameter_code: '00045',
+          computation_period_identifier: 'Points',
+          computation_identifier: computation,
+        },
+      })),
+      links: [],
+    }));
+    const result = await read({ parameterCd: '00045' });
+    expect(
+      result.series
+        .filter((row) => row.timeSeriesId.startsWith('points-'))
+        .map((row) => [row.computation, row.seriesType]),
+    ).toEqual(points.map((computation) => [computation, 'instantaneous']));
   });
 
   it('fills a page that ends the time series from the field series, then continues in the field series', async () => {
@@ -949,7 +1002,7 @@ describe('field and peak series in the catalog', () => {
     expect(result.nextCursor).toBeNull();
   });
 
-  it('reads only the series computed Max At Event Time for seriesType "peak"', async () => {
+  it('reads the series computed Max At Event Time, Points ones left out, for seriesType "peak"', async () => {
     serve(() => empty);
     await read({ seriesType: 'peak' });
     expect(fieldRequests()).toHaveLength(0);
@@ -957,6 +1010,9 @@ describe('field and peak series in the catalog', () => {
       monitoring_location_id: 'USGS-01646500',
       limit: '100',
       computation_identifier: 'Max At Event Time',
+      // 02492200 has a Points series under this computation, which reads as instantaneous.
+      'filter-lang': 'cql2-text',
+      filter: "computation_period_identifier <> 'Points' OR computation_period_identifier IS NULL",
       f: 'json',
     });
   });
@@ -1084,7 +1140,7 @@ describe('catalog identifier boundaries', () => {
   it('preserves zero-padded identifiers and rejects malformed inputs', () => {
     expect(SiteNumberSchema.parse('01646500')).toBe('01646500');
     expect(ParameterCdSchema.parse('00060')).toBe('00060');
-    expect(SiteNumberSchema.safeParse('USGS-01646500').success).toBe(false);
+    expect(SiteNumberSchema.safeParse('MD001-01646500').success).toBe(false);
     expect(ParameterCdSchema.safeParse('60').success).toBe(false);
   });
 });

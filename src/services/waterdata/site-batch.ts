@@ -6,7 +6,7 @@
  * @module services/waterdata/site-batch
  */
 
-import { canonicalSiteNumber, sitePaddingNotice } from './input-schemas.js';
+import { canonicalSiteNumber, siteNumberNotice } from './input-schemas.js';
 
 /** Distinct sites one call reads: the resolver and readings batches each take 100 per request. */
 export const SITE_BATCH_SIZE = 100;
@@ -33,7 +33,7 @@ export function splitSiteBatch(sites: readonly string[]): SiteBatch {
   return {
     read: distinct.slice(0, SITE_BATCH_SIZE),
     deferred: distinct.slice(SITE_BATCH_SIZE),
-    notice: sitePaddingNotice(sites),
+    notice: siteNumberNotice(sites),
   };
 }
 

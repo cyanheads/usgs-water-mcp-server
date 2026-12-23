@@ -20,8 +20,9 @@ import {
 } from '@/services/waterdata/day-statistics.js';
 import {
   ParameterCdSchema,
+  SITES_ALIASES,
+  SiteNumberNoticeSchema,
   SiteNumberSchema,
-  SitePaddingNoticeSchema,
 } from '@/services/waterdata/input-schemas.js';
 import { QualifierSchema } from '@/services/waterdata/observation-series.js';
 import { getReadings } from '@/services/waterdata/observations.js';
@@ -670,7 +671,7 @@ export const waterGetConditions = tool('water_get_conditions', {
       '5-digit USGS parameter code ranked at every site (e.g. "00060" for discharge, "00065" for gage height). Use water_list_parameters to discover codes.',
     ),
   }),
-  inputAliases: { site: 'sites' },
+  inputAliases: SITES_ALIASES,
   output: z.object({
     conditions: z
       .array(ConditionsRowSchema.describe("One read site's current reading and its ranking."))
@@ -689,7 +690,7 @@ export const waterGetConditions = tool('water_get_conditions', {
       ),
   }),
 
-  enrichment: { notice: SitePaddingNoticeSchema },
+  enrichment: { notice: SiteNumberNoticeSchema },
   errors: [
     {
       reason: 'no_data_for_parameter',

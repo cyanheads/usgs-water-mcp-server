@@ -16,6 +16,7 @@ import {
 } from '@cyanheads/mcp-ts-core/errors';
 import { SERIES_TYPES, type SeriesType } from '@/services/waterdata/types.js';
 import { PEAK_COMPUTATION } from './observation-series.js';
+import type { RequestDeadline } from './request-deadline.js';
 import { type ResolvedSite, resolveSites } from './site-resolver.js';
 import {
   fetchOgcPage,
@@ -88,7 +89,7 @@ export interface SiteCatalogParams {
 /** A sensor/statistic's metadata, preserving unavailable upstream values as null. */
 export interface SiteCatalogSeries {
   beginDate: string | null;
-  /** The `time-series-metadata` computation (`Mean`, `Instantaneous`, `Max At Event Time`); null on a field series. */
+  /** The `time-series-metadata` computation (`Mean`, `Instantaneous`, `Decumulated`, `Max At Event Time`); null on a field series. */
   computation: string | null;
   /** The `time-series-metadata` computation period (`Daily`, `Points`, `Water Year`); null on a field series. */
   computationPeriod: string | null;
@@ -169,16 +170,18 @@ function encodeCursor(params: SiteCatalogParams, { collection, offset }: Positio
   return Buffer.from(JSON.stringify(cursor)).toString('base64url');
 }
 
-/** The type a `time-series-metadata` row reads as; the peak mapping keys on the computation alone. */
+/**
+ * The type a `time-series-metadata` row reads as, by the collection that serves its values:
+ * `daily` a Daily period, `continuous` every Points period whatever its computation (decumulated
+ * precipitation, an annual maximum filed as points), `peaks` the peak computation under any other
+ * period.
+ */
 function seriesType(
   p: z.infer<typeof SeriesSchema>['properties'],
 ): SiteCatalogSeries['seriesType'] {
   if (p.computation_period_identifier === 'Daily') return 'daily';
-  if (p.computation_identifier === PEAK_COMPUTATION) return 'peak';
-  return p.computation_period_identifier === 'Points' &&
-    p.computation_identifier === 'Instantaneous'
-    ? 'instantaneous'
-    : null;
+  if (p.computation_period_identifier === 'Points') return 'instantaneous';
+  return p.computation_identifier === PEAK_COMPUTATION ? 'peak' : null;
 }
 
 function timeSeriesRow({ id, properties: p }: z.infer<typeof SeriesSchema>): SiteCatalogSeries {
@@ -225,12 +228,17 @@ function timeSeriesFilters(seriesType: SeriesType | undefined): [string, string]
     case 'daily':
       return [['computation_period_identifier', 'Daily']];
     case 'instantaneous':
-      return [
-        ['computation_period_identifier', 'Points'],
-        ['computation_identifier', 'Instantaneous'],
-      ];
+      return [['computation_period_identifier', 'Points']];
     case 'peak':
-      return [['computation_identifier', PEAK_COMPUTATION]];
+      // Three series nationwide carry the peak computation under Points; `continuous` serves those.
+      return [
+        ['computation_identifier', PEAK_COMPUTATION],
+        ['filter-lang', 'cql2-text'],
+        [
+          'filter',
+          "computation_period_identifier <> 'Points' OR computation_period_identifier IS NULL",
+        ],
+      ];
     default:
       return [];
   }
@@ -282,8 +290,8 @@ async function readPage(
 }
 
 /**
- * Resolve the site and read one page of its series metadata within one 45-second deadline,
- * retries and body parsing included. The pages run through `time-series-metadata`, then
+ * Resolve the site and read one page of its series metadata within one deadline (45 seconds unless
+ * the caller passes its own), retries and body parsing included. The pages run through `time-series-metadata`, then
  * `field-measurements-metadata` (a `seriesType` filter reads only the one that holds it): a page
  * that ends the first collection with room left fills from the second, one more request.
  *
@@ -294,11 +302,12 @@ async function readPage(
 export async function getSiteDataCatalog(
   params: SiteCatalogParams,
   ctx: Context,
+  deadline?: RequestDeadline,
 ): Promise<SiteDataCatalog> {
   const resumed = cursorPosition(params);
   const collections = collectionsFor(params.seriesType);
   const start: Position = resumed ?? { collection: collections[0], offset: 0 };
-  const request = startRequest(ctx, 'getSiteDataCatalog');
+  const request = startRequest(ctx, 'getSiteDataCatalog', deadline);
   try {
     const site = (await resolveSites([params.site], request)).get(params.site);
     if (!site) throw notFound(`USGS site ${params.site} was not found.`, { reason: 'not_found' });

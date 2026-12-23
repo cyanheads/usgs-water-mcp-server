@@ -30,6 +30,17 @@ describe('splitSiteBatch', () => {
     });
   });
 
+  it('counts prefixed, padded and spaced spellings of one site once, deferred ones included', () => {
+    const middle = Array.from({ length: 99 }, (_, i) => site(i));
+    const sites = [' USGS-1646500 ', '01646500', 'usgs:01646500', ...middle, 'USGS 00123456'];
+    expect(splitSiteBatch([...sites, '0123456'])).toEqual({
+      read: ['01646500', ...middle],
+      deferred: ['00123456'],
+      notice:
+        'Removed the USGS prefix (USGS-1646500 → 01646500, usgs:01646500 → 01646500, USGS 00123456 → 00123456). Added a leading zero (0123456 → 00123456).',
+    });
+  });
+
   it('reads every site when the list fits the batch', () => {
     expect(splitSiteBatch(['01646500', '01638500'])).toEqual({
       read: ['01646500', '01638500'],

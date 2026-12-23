@@ -8,7 +8,12 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { type SiteTimeZone, siteTimeZone } from './site-local-time.js';
-import { fetchOgcItems, type WaterDataRequest } from './water-data-client.js';
+import {
+  deadlineExceeded,
+  fetchOgcItems,
+  isRetryDeadline,
+  type WaterDataRequest,
+} from './water-data-client.js';
 
 /** A monitoring location, identified the way every OGC collection and the Statistics API need. */
 export interface ResolvedSite {
@@ -127,19 +132,31 @@ async function loadBatch(
   }
 }
 
-/** Wait for `promise`, giving up at once with the reason when `signal` aborts first. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) return promise;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    if (signal.aborted) reject(signal.reason);
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-  });
-  return Promise.race([promise, aborted]);
+/**
+ * Wait for another call's `load` for as long as `request` may run.
+ *
+ * @throws its cancellation reason, or {@link deadlineExceeded} once its own budget is spent, which
+ *   can come before that of the call that started the load.
+ */
+async function untilOver<T>(load: Promise<T>, request: WaterDataRequest): Promise<T> {
+  const { deadline, signal } = request;
+  const { promise: over, reject } = Promise.withResolvers<never>();
+  const onAbort = () => reject(signal?.reason);
+  if (signal?.aborted) onAbort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => reject(deadlineExceeded(request, 0)), deadline.remainingMs());
+  try {
+    return await Promise.race([load, over]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 /**
- * Wait on another call's load for `numbers`. When that call was cancelled and this one was not,
- * the numbers go to `retry` for this call to load itself.
+ * Wait on another call's load for `numbers`. When it failed only because that call is over
+ * (cancelled, or out of its own budget) and this one goes on, the numbers go to `retry` for this
+ * call to load itself.
  */
 async function joinLoad(
   entry: InFlightLoad,
@@ -150,9 +167,10 @@ async function joinLoad(
 ): Promise<void> {
   let found: Map<string, ResolvedSite>;
   try {
-    found = await untilAborted(entry.load, request.signal);
+    found = await untilOver(entry.load, request);
   } catch (error) {
-    if (!entry.signal?.aborted || request.signal?.aborted) throw error;
+    const isOver = request.signal?.aborted || request.deadline.remainingMs() <= 0;
+    if (isOver || !(entry.signal?.aborted || isRetryDeadline(error))) throw error;
     retry.push(...numbers);
     return;
   }

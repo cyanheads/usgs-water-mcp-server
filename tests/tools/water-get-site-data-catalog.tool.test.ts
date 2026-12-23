@@ -149,7 +149,8 @@ describe('water_get_site_data_catalog', () => {
     const rowShape = waterGetSiteDataCatalog.output.shape.series.element.shape;
     expect(rowShape.primary.description).toContain('120 days');
     expect(rowShape.seriesType.description).toContain('field for a field-measurement series');
-    // The peak mapping keys on the computation alone, so neither description names a period.
+    // The peak mapping keys on the computation in every period but Points, so neither description
+    // ties it to Water Year.
     expect(rowShape.seriesType.description).toContain(
       'peak for the Max At Event Time computation (annual peaks)',
     );

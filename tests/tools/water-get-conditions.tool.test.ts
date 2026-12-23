@@ -1774,6 +1774,29 @@ describe('a list of sites (#62)', () => {
     expect(text.split('1646500 → 01646500')).toHaveLength(2);
   });
 
+  it('accepts the prefixed site ID under the site alias', async () => {
+    syntheticUpstream();
+    readings();
+    const { result, text } = await call({ site: 'USGS-01646500', parameterCd: '00060' });
+    expect(result.structuredContent).toMatchObject({
+      conditions: [{ siteNumber: '01646500', historicalContextStatus: 'available' }],
+      notice: 'Removed the USGS prefix (USGS-01646500 → 01646500).',
+    });
+    expect(text.split('USGS-01646500 → 01646500')).toHaveLength(2);
+  });
+
+  it.each(['siteNumber', 'siteNumbers', 'site_number', 'site_numbers', 'siteId'])(
+    'takes %s as sites (#76)',
+    async (alias) => {
+      syntheticUpstream();
+      readings();
+      const { result } = await call({ [alias]: '01646500', parameterCd: '00060' });
+      expect(result.structuredContent).toMatchObject({
+        conditions: [{ siteNumber: '01646500', historicalContextStatus: 'available' }],
+      });
+    },
+  );
+
   it('reports deferred conversions even when no site read has data', async () => {
     syntheticUpstream();
     readings(undefined, () => false);

@@ -153,6 +153,16 @@ const MEASURED_SITES: Feature[] = [
       uses_daylight_savings: 'Y',
     },
   },
+  {
+    id: 'USGS-14191000',
+    properties: {
+      monitoring_location_number: '14191000',
+      monitoring_location_name: 'WILLAMETTE RIVER AT SALEM, OR',
+      agency_code: 'USGS',
+      time_zone_abbreviation: 'PST',
+      uses_daylight_savings: 'Y',
+    },
+  },
 ];
 
 /** `monitoring-locations` for a number list: the captured locations it names. */
@@ -226,6 +236,74 @@ const statisticCodesRoute = () =>
 
 const dailyMetadataRoute = (body: Collection = DAILY_META) =>
   answeredFrom('time-series-metadata', body, { computation_period_identifier: 'Daily' });
+
+/**
+ * The two metadata reads of the site catalog an empty result is explained from: no series-type
+ * filter on the first, unlike the reads the series themselves take.
+ */
+const siteCatalogRoutes = (timeSeries: Collection, field: Collection = { features: [] }) => [
+  answeredFrom('time-series-metadata', timeSeries, {
+    computation_period_identifier: null,
+    computation_identifier: null,
+  }),
+  answeredFrom('field-measurements-metadata', field),
+];
+
+/** 14191000 gage height (00065) as both metadata collections list it: live capture, trimmed. */
+const GAGE_14191000 = {
+  monitoring_location_id: 'USGS-14191000',
+  parameter_code: '00065',
+  parameter_name: 'Gage height',
+  sublocation_identifier: null,
+};
+const SALEM_GAGE_META: Collection = {
+  features: [
+    {
+      id: '39520b1e066b46fdb4179ac21cb8a213',
+      properties: {
+        ...GAGE_14191000,
+        statistic_id: null,
+        begin: '1861-12-04T08:00:00+00:00',
+        end: '2025-12-20T08:00:00+00:00',
+        computation_period_identifier: 'Water Year',
+        computation_identifier: 'Max At Event Time',
+      },
+    },
+    {
+      id: 'bf5c1a17947a4dc1913efb90f073360c',
+      properties: {
+        ...GAGE_14191000,
+        statistic_id: '00011',
+        begin: '2007-10-01T08:00:00+00:00',
+        end: '2026-12-23T11:40:00+00:00',
+        computation_period_identifier: 'Points',
+        computation_identifier: 'Instantaneous',
+      },
+    },
+  ],
+};
+const SALEM_GAGE_FIELD_META: Collection = {
+  features: [
+    {
+      id: '533e8533-9b0c-4cb5-8273-9e07c5046b9c',
+      properties: {
+        ...GAGE_14191000,
+        reading_type: 'ReferencePrimary',
+        begin: '2020-02-18T18:45:00+00:00',
+        end: '2026-12-02T22:10:00+00:00',
+      },
+    },
+    {
+      id: '60fee7c7-c0c4-4e05-97ff-3dd5f807579a',
+      properties: {
+        ...GAGE_14191000,
+        reading_type: 'MeanGageHeight',
+        begin: '1936-01-14T20:00:00+00:00',
+        end: '2026-12-02T21:07:59+00:00',
+      },
+    },
+  ],
+};
 
 /** Every route a daily call reads. */
 const dailyUpstream = () => [
@@ -600,9 +678,9 @@ describe('water_get_series over captured Water Data responses', () => {
       expect(water.requests).toHaveLength(5);
     });
 
-    it('answers no_data_for_range in four requests for a parameter the site has no Points series of, over a century', async () => {
+    it('answers no_data_for_range for a parameter the site has no series of, over a century, reading the site catalog once', async () => {
       vi.setSystemTime(new Date('2026-11-11T12:00:00Z'));
-      water.route(...instantaneousUpstream());
+      water.route(...instantaneousUpstream(), ...siteCatalogRoutes(META_00060, GAGE_FIELD_META));
       const { result, text } = await series({
         site: '01646500',
         parameterCd: '00045',
@@ -612,9 +690,15 @@ describe('water_get_series over captured Water Data responses', () => {
       });
 
       const message =
-        'No data returned for site 01646500 parameter 00045 — site may not exist, or no data in the requested date range (1900-01-01 to 2099-12-31).';
+        'No instantaneous records of parameter 00045 at site 01646500 (POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA) from 1900-01-01 to 2099-12-31. The catalog lists no series of this parameter at the site.';
+      const hint =
+        'List what the site publishes with water_get_site_data_catalog (omit parameterCd), or find sites that report this parameter with water_find_sites: parameterCd="00045" and one of bbox, stateCd, countyCd, or huc.';
       expect(result.structuredContent).toMatchObject({
-        error: { code: JsonRpcErrorCode.NotFound, message, data: { reason: 'no_data_for_range' } },
+        error: {
+          code: JsonRpcErrorCode.NotFound,
+          message,
+          data: { reason: 'no_data_for_range', recovery: { hint } },
+        },
       });
       expect(text).toContain(message);
       // Only the last 366 days to today on the site's clock: a series the metadata does not list
@@ -624,8 +708,10 @@ describe('water_get_series over captured Water Data responses', () => {
       ]);
       expect(collectionsSent()).toEqual([
         'continuous',
+        'field-measurements-metadata',
         'monitoring-locations',
         'parameter-codes',
+        'time-series-metadata',
         'time-series-metadata',
       ]);
     });
@@ -705,50 +791,228 @@ describe('water_get_series over captured Water Data responses', () => {
       expect(text).toContain('set seriesType to "daily"');
       expect(water.requests).toHaveLength(0);
     });
+  });
 
-    it('reports no_data_for_range, naming the statistic, when the site publishes none for statCd', async () => {
-      water.route(...dailyUpstream());
-      const { result, text } = await series({ ...TEMPERATURE_2019, statCd: '00008' });
+  describe('an empty result names its cause (#73)', () => {
+    type Failure = {
+      error: { message: string; data: { reason: string; recovery: { hint: string } } };
+    };
+    const SALEM = {
+      site: '14191000',
+      parameterCd: '00065',
+      startDate: '2024-01-01',
+      endDate: '2024-01-31',
+    } as const;
+    const SALEM_LISTED =
+      'seriesType="instantaneous" (2007-10-01 to 2026-12-23); seriesType="field" (2 series, 1936-01-14 to 2026-12-02); seriesType="peak" (1861-12-04 to 2025-12-20)';
 
-      expect(result.structuredContent).toMatchObject({
-        error: { code: JsonRpcErrorCode.NotFound, data: { reason: 'no_data_for_range' } },
+    /** The no_data_for_range failure of a call, whose hint content[] carries too. */
+    async function emptyResult(input: Record<string, unknown>) {
+      const { result, text } = await series(input);
+      const { error } = result.structuredContent as Failure;
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.NotFound,
+        data: { reason: 'no_data_for_range' },
       });
-      expect(text).toContain('no daily statistic 00008');
+      expect(text).toContain('(reason no_data_for_range');
+      return { message: error.message, hint: error.data.recovery.hint, text };
+    }
+
+    it('says no location has the number, after one more request for it', async () => {
+      water.route(locationsRoute());
+      const { message, hint, text } = await emptyResult({ ...DISCHARGE_2024, site: '99999999' });
+
+      expect(message).toBe('No USGS monitoring location has site number 99999999.');
+      expect(hint).toBe(
+        'Check the site number, or find the site with water_find_sites (by bbox, stateCd, countyCd, or huc).',
+      );
+      expect(text).toContain(message);
+      expect(text).toContain(hint);
+      expect(collectionsSent()).toEqual(['monitoring-locations', 'monitoring-locations']);
+    });
+
+    it.each([
+      ['its digits', '14191000'],
+      ['a USGS- prefix', 'USGS-14191000'],
+    ])(
+      'lists the series types that hold the parameter when no daily series does, for %s',
+      async (_, site) => {
+        water.route(
+          ...dailyUpstream(),
+          ...siteCatalogRoutes(SALEM_GAGE_META, SALEM_GAGE_FIELD_META),
+        );
+        const { message, hint } = await emptyResult({ ...SALEM, site });
+
+        expect(message).toBe(
+          `No daily records of parameter 00065 at site 14191000 (WILLAMETTE RIVER AT SALEM, OR) from 2024-01-01 to 2024-01-31. The catalog lists no daily series of this parameter at the site, only: ${SALEM_LISTED}.`,
+        );
+        expect(hint).toBe(
+          'For these dates, try seriesType="instantaneous", seriesType="field", or seriesType="peak": the listed dates overlap the request, though a series can have gaps.',
+        );
+      },
+    );
+
+    it('suggests only the series whose listed dates reach the request', async () => {
+      water.route(...dailyUpstream(), ...siteCatalogRoutes(SALEM_GAGE_META, SALEM_GAGE_FIELD_META));
+      const { hint } = await emptyResult({
+        ...SALEM,
+        startDate: '1990-01-01',
+        endDate: '1996-12-31',
+        statCd: '00003',
+      });
+
+      expect(hint).toBe(
+        'For these dates, try seriesType="field" or seriesType="peak": the listed dates overlap the request, though a series can have gaps. Omit statCd.',
+      );
+    });
+
+    it('lists the daily statistics the site publishes when statCd names another', async () => {
+      water.route(...dailyUpstream(), ...siteCatalogRoutes(DAILY_META));
+      const { message, hint } = await emptyResult({ ...TEMPERATURE_2019, statCd: '00008' });
+
+      expect(message).toContain(
+        'No daily records of parameter 00010, statistic 00008, at site 01646500',
+      );
+      expect(message).toContain(
+        'The catalog lists no daily statistic 00008 of this parameter at the site, only:',
+      );
+      for (const statCd of ['00001', '00002', '00003']) {
+        expect(message).toContain(`seriesType="daily" with statCd="${statCd}" (`);
+        expect(hint).toContain(`seriesType="daily" with statCd="${statCd}"`);
+      }
+      expect(hint).not.toContain('Omit statCd');
       expect(sentTo('daily')[0]?.url.searchParams.get('statistic_id')).toBe('00008');
     });
 
-    it('reports no_data_for_range after one request for a site with no location', async () => {
-      water.route(locationsRoute());
-      const { result, text } = await series({ ...DISCHARGE_2024, site: '99999999' });
-
-      const recovery = declaredRecovery(tool.errors, 'no_data_for_range');
-      expect(result.structuredContent).toMatchObject({
-        error: {
-          code: JsonRpcErrorCode.NotFound,
-          message:
-            'No data returned for site 99999999 parameter 00060 — site may not exist, or no data in the requested date range (2024-01-01 to 2024-01-10).',
-          data: { reason: 'no_data_for_range', recovery },
-        },
-      });
-      expect(text).toContain(recovery.hint);
-      expect(collectionsSent()).toEqual(['monitoring-locations']);
-    });
-
-    it('reports no_data_for_range for a range before the series began', async () => {
-      water.route(...dailyUpstream());
-      const { result } = await series({
+    it('states the listed range when the request falls outside it', async () => {
+      const meta: Collection = {
+        features: META_00060.features
+          .filter((f) => f.id === DISCHARGE_MEAN)
+          .map((f) => ({
+            ...f,
+            properties: {
+              ...f.properties,
+              begin: '1930-03-01T05:00:00+00:00',
+              end: '2026-12-21T05:00:00+00:00',
+            },
+          })),
+      };
+      water.route(...dailyUpstream(), ...siteCatalogRoutes(meta));
+      const { message, hint } = await emptyResult({
         ...DISCHARGE_2024,
         startDate: '1920-01-01',
         endDate: '1920-01-10',
       });
 
-      expect(result.structuredContent).toMatchObject({
-        error: {
-          code: JsonRpcErrorCode.NotFound,
-          message: 'No data for site 01646500 parameter 00060 in the requested date range.',
-          data: { reason: 'no_data_for_range' },
-        },
+      expect(message).toBe(
+        'No daily records of parameter 00060 at site 01646500 (POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA) from 1920-01-01 to 1920-01-10. The dates fall outside every listed series that matches the request: seriesType="daily" with statCd="00003" (Mean, 1930-03-01 to 2026-12-21).',
+      );
+      expect(hint).toBe('Request dates inside a listed range.');
+    });
+
+    it('sends a well with no daily series to its field series', async () => {
+      water.route(
+        locationsRoute(),
+        ogcRoute('daily', () => jsonResponse(ogcPage([]))),
+        ogcRoute('time-series-metadata', () => jsonResponse(ogcPage([]))),
+        answeredFrom('field-measurements-metadata', WELL_FIELD_META),
+        catalogRoute(),
+        statisticCodesRoute(),
+      );
+      const { message, hint } = await emptyResult({
+        site: '400954074302001',
+        parameterCd: '72019',
+        startDate: '2000-01-01',
+        endDate: '2026-11-22',
       });
+
+      expect(message).toContain(
+        'The catalog lists no daily series of this parameter at the site, only: seriesType="field" (',
+      );
+      expect(hint).toContain('seriesType="field"');
+      expect(hint).not.toMatch(/instantaneous|peak/);
+    });
+
+    describe('when the catalog cannot be read', () => {
+      const today =
+        'No data returned for site 14191000 parameter 00065 — site may not exist, or no data in the requested date range (2024-01-01 to 2024-01-31).';
+      const failing = (respond: Parameters<typeof ogcRoute>[1]) => [
+        ogcRoute('time-series-metadata', respond, {
+          query: { computation_period_identifier: null },
+        }),
+        ...dailyUpstream(),
+      ];
+
+      it.each([
+        ['a 429', () => rateLimitResponse(1800)],
+        ['a 403', () => jsonResponse('Forbidden', { status: 403 })],
+        ['a rejected request', () => jsonResponse({ code: 'BadRequest' }, { status: 400 })],
+        ['an unreadable body', () => jsonResponse('<html>')],
+      ])('answers as before on %s', async (_, respond) => {
+        water.route(...failing(respond));
+        const { message, hint } = await emptyResult(SALEM);
+
+        expect(message).toBe(today);
+        expect(hint).toBe(declaredRecovery(tool.errors, 'no_data_for_range').hint);
+      });
+
+      it('keeps the note that the site may publish no such statistic', async () => {
+        water.route(...failing(() => rateLimitResponse(1800)));
+        const { message } = await emptyResult({ ...SALEM, statCd: '00001' });
+
+        expect(message).toBe(
+          `${today} The site may also publish no daily statistic 00001 — omit statCd to see which statistics it returns.`,
+        );
+      });
+
+      it.each([
+        ['a hang', stalled],
+        ['a repeated 503', () => new Response('Unavailable', { status: 503 })],
+      ])('answers as before within ten seconds of %s', async (_, respond) => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        water.route(...failing(respond));
+        let settled = false;
+        const pending = emptyResult(SALEM).finally(() => {
+          settled = true;
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(settled).toBe(true);
+        expect((await pending).message).toBe(today);
+      });
+
+      it('reports a caller cancellation during the catalog read as the cancellation', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        water.route(...failing(stalled));
+        const controller = new AbortController();
+        const pending = series(SALEM, controller.signal);
+        await untilSent(() =>
+          sentTo('time-series-metadata').some(
+            (r) => !r.url.searchParams.has('computation_period_identifier'),
+          ),
+        );
+        controller.abort(new DOMException('Request cancelled by caller', 'AbortError'));
+
+        expect((await pending).result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.RequestCancelled,
+          },
+        });
+      });
+    });
+
+    it('claims no absence when only the field half of the catalog fails', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      water.route(
+        ogcRoute('field-measurements-metadata', () => jsonResponse('Forbidden', { status: 403 })),
+        ...dailyUpstream(),
+        ...siteCatalogRoutes(SALEM_GAGE_META),
+      );
+      const { message, hint } = await emptyResult(SALEM);
+
+      expect(message).toBe(
+        'No daily records of parameter 00065 at site 14191000 (WILLAMETTE RIVER AT SALEM, OR) from 2024-01-01 to 2024-01-31. The catalog lists: seriesType="instantaneous" (2007-10-01 to 2026-12-23); seriesType="peak" (1861-12-04 to 2025-12-20). It could only be read in part, so other series may exist.',
+      );
+      expect(hint).toContain('try seriesType="instantaneous" or seriesType="peak"');
     });
   });
 
@@ -852,7 +1116,7 @@ describe('water_get_series over captured Water Data responses', () => {
             { id: 5, statCd: '00002', records: 10, missing: true },
           ]);
           const { structured, text } = await series({ ...DISCHARGE_2024, ...selectors });
-          const notice = `Default daily Mean (statCd 00003) has 3 records in this range. Its last record is dated 2024-01-03. Maximum (statCd 00001) has 6 records. Counts include no-data records and do not imply continuous coverage. To select it, pass statCd="00001" and methodId="${tsid(3)}".`;
+          const notice = `Default daily Mean (statCd 00003) has 3 records in this range, with values from 2024-01-01 to 2024-01-03. Maximum (statCd 00001) has 6 records, with values from 2024-01-01 to 2024-01-06. Counts include no-data records and do not imply continuous coverage. To select it, pass statCd="00001" and methodId="${tsid(3)}".`;
           expect(structured).toMatchObject({ notice });
           expect(text.split('\n')).toContain(`> ${notice}`);
         },
@@ -1124,22 +1388,6 @@ describe('water_get_series over captured Water Data responses', () => {
         },
       ]);
       expect(text).toContain('- 2025-05-15T22:45:00.000-04:00: **156000** ft3/s (water year 2025)');
-    });
-
-    it('answers a daily request at a well with no daily series with a recovery naming field', async () => {
-      water.route(
-        locationsRoute(),
-        ogcRoute('daily', () => jsonResponse(ogcPage([]))),
-        ogcRoute('time-series-metadata', () => jsonResponse(ogcPage([]))),
-        catalogRoute(),
-        statisticCodesRoute(),
-      );
-      const { result, text } = await series({ ...WELL_DEPTH, seriesType: 'daily' });
-
-      expect(result.structuredContent).toMatchObject({
-        error: { code: JsonRpcErrorCode.NotFound, data: { reason: 'no_data_for_range' } },
-      });
-      expect(text).toContain('seriesType="field"');
     });
   });
 

@@ -11,37 +11,68 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 
-/** Keep the supplied spelling until the handler can report any conversion. */
+/**
+ * A site number as callers copy it: the bare digits, or the ID the USGS site pages and APIs print
+ * (`USGS-01646500`; WaterServices wrote `USGS:01646500`), whitespace around either. Case classes
+ * stand in for the `i` flag, which a JSON Schema `pattern` cannot carry. Only the `USGS` prefix is
+ * read: another agency's site resolves by its number alone. The supplied spelling is kept so the
+ * handler can report the conversion.
+ */
 export const SiteNumberSchema = z
   .string()
   .regex(
-    /^\d{7,15}$/,
-    'Site number must be 7–15 digits (e.g. "01646500"). Use water_find_sites to discover valid site numbers.',
+    /^\s*(?:[Uu][Ss][Gg][Ss][-:\s]?\s*)?\d{7,15}\s*$/,
+    'Site number must be 7–15 digits, alone or after a USGS prefix (e.g. "01646500" or "USGS-01646500"). Pass a site held by another agency as its digits alone. Use water_find_sites to discover valid site numbers.',
   )
   .describe(
-    'USGS site number from water_find_sites (7–15 digits). Seven digits get one leading zero before lookup (1646500 → 01646500).',
+    'USGS site number from water_find_sites (7–15 digits), with or without its USGS- prefix. Seven digits get one leading zero before lookup (1646500 → 01646500).',
   );
 
+/**
+ * What results (`siteNumber`), staged tables (`site_number`), and the site resource's URI
+ * (`siteId`) call a site number, accepted as `site` by the tools that read one site. Declared
+ * aliases match exactly, so each spelling is listed.
+ */
+export const SITE_ALIASES = { siteNumber: 'site', site_number: 'site', siteId: 'site' } as const;
+
+/** The same names, singular and plural, accepted as `sites` by the tools that read a list. */
+export const SITES_ALIASES = {
+  site: 'sites',
+  siteNumber: 'sites',
+  siteNumbers: 'sites',
+  site_number: 'sites',
+  site_numbers: 'sites',
+  siteId: 'sites',
+} as const;
+
 /** Conversion details are absent for callers already using canonical numbers. */
-export const SitePaddingNoticeSchema = z
+export const SiteNumberNoticeSchema = z
   .string()
   .optional()
-  .describe('Site numbers given a leading zero.');
+  .describe('Site numbers looked up without their USGS prefix or with a leading zero added.');
 
-/** Apply only to validated site numbers. */
+/** The number to look up. Apply only to validated spellings, whose only digits are the number's. */
 export function canonicalSiteNumber(site: string): string {
-  return site.padStart(8, '0');
+  return site.replace(/\D+/g, '').padStart(8, '0');
 }
 
-/** Report only short spellings, even if a canonical spelling came first. */
-export function sitePaddingNotice(sites: readonly string[]): string | undefined {
-  const conversions = new Set<string>();
+/**
+ * Report each prefixed or short spelling once with the number looked up, even if a canonical
+ * spelling came first. Trimmed whitespace changes no number, so it goes unreported.
+ */
+export function siteNumberNotice(sites: readonly string[]): string | undefined {
+  const unprefixed = new Set<string>();
+  const padded = new Set<string>();
   for (const site of sites) {
-    const canonical = canonicalSiteNumber(site);
-    if (site !== canonical) conversions.add(`${site} → ${canonical}`);
+    const spelling = site.trim().replace(/\s+/g, ' ');
+    const canonical = canonicalSiteNumber(spelling);
+    if (spelling === canonical) continue;
+    (/^\d/.test(spelling) ? padded : unprefixed).add(`${spelling} → ${canonical}`);
   }
-  if (!conversions.size) return;
-  return `Added a leading zero (${[...conversions].join(', ')}).`;
+  const sentences: string[] = [];
+  if (unprefixed.size) sentences.push(`Removed the USGS prefix (${[...unprefixed].join(', ')}).`);
+  if (padded.size) sentences.push(`Added a leading zero (${[...padded].join(', ')}).`);
+  return sentences.length ? sentences.join(' ') : undefined;
 }
 
 /** A single 5-digit USGS parameter code (e.g. "00060"). */

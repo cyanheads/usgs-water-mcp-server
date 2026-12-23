@@ -15,7 +15,7 @@ import { classifyWaterDataFailure } from '@/services/waterdata/water-data-errors
 export const waterSiteResource = resource('usgs-water://site/{siteId}', {
   name: 'usgs-water-site',
   description:
-    'Site metadata for a USGS monitoring site, any agency: name, coordinates, type, HUC watershed code, state, county, drainage area, and altitude. Use water_find_sites to discover site numbers (7–15 digits). Seven digits get one leading zero before lookup.',
+    'Site metadata for a USGS monitoring site, any agency: name, coordinates, type, HUC watershed code, state, county, drainage area, and altitude. Use water_find_sites to discover site numbers (7–15 digits, with or without the USGS- prefix). Seven digits get one leading zero before lookup.',
   mimeType: 'application/json',
   params: z.object({
     siteId: SiteNumberSchema,

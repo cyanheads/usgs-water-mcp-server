@@ -1,8 +1,8 @@
 /**
  * @fileoverview Site-number resolution at the fetch seam: any agency, the USGS record on a
  * collision, 100 numbers per request, a bounded TTL cache that never stores a miss, and one shared
- * in-flight load per number that a cancelled caller cannot fail for the others. Each test loads the
- * resolver fresh, so its cache and in-flight loads start empty.
+ * in-flight load per number that ends for each caller on that caller's own cancellation and budget.
+ * Each test loads the resolver fresh, so its cache and in-flight loads start empty.
  * @module tests/services/site-resolver.test
  */
 
@@ -232,6 +232,47 @@ describe('resolveSites', () => {
     });
     expect((await second).get('01646500')?.monitoringLocationId).toBe('USGS-01646500');
     expect(water.requests).toHaveLength(2);
+  });
+
+  it('does not fail a waiting caller when the caller that started the load runs out of its shorter budget', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    water.route(ogcRoute('monitoring-locations', stalled, { once: true }), answerAll());
+    const first = resolver.resolveSites(['01646500'], {
+      ...request(),
+      deadline: deadlines.startDeadline(10_000),
+    });
+    const second = resolver.resolveSites(['01646500'], request());
+    const ended = expect(first).rejects.toMatchObject({ code: JsonRpcErrorCode.Timeout });
+    const found = expect(
+      second.then((sites) => sites.get('01646500')?.monitoringLocationId),
+    ).resolves.toBe('USGS-01646500');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await ended;
+    await found;
+    expect(water.requests).toHaveLength(2);
+  });
+
+  it('ends a waiting caller’s wait at the end of its own shorter budget, leaving the load to the caller that started it', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const held = heldRoute();
+    water.route(held.route);
+    const first = resolver.resolveSites(['01646500'], request());
+    let ended: unknown;
+    void resolver
+      .resolveSites(['01646500'], { ...request(), deadline: deadlines.startDeadline(10_000) })
+      .catch((error: unknown) => {
+        ended = error;
+      });
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(ended).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ended).toMatchObject({
+      code: JsonRpcErrorCode.Timeout,
+      data: { reason: 'retry_deadline_exceeded', deadlineMs: 10_000 },
+    });
+    held.release();
+    expect((await first).get('01646500')?.monitoringLocationId).toBe('USGS-01646500');
+    expect(water.requests).toHaveLength(1);
   });
 
   it('ends a waiting caller’s wait at its own cancellation, leaving the load to the others', async () => {

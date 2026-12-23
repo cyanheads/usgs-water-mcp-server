@@ -40,6 +40,11 @@ vi.mock('@/services/waterdata/observations.js', async (importOriginal) => ({
   getReadings: vi.fn(),
 }));
 
+// The catalog an empty result is explained from. It fails here, so an empty result reports the
+// declared recovery; the reasons it gives are covered in empty-series.test.ts and, end to end, in
+// water-get-series.upstream.test.ts.
+vi.mock('@/services/waterdata/site-data-catalog.js', () => ({ getSiteDataCatalog: vi.fn() }));
+
 // Canvas mock — undefined (disabled) by default; overridden per test
 let mockCanvasInstance: unknown;
 vi.mock('@/services/canvas/canvas-accessor.js', () => ({
@@ -63,12 +68,14 @@ import {
 const mockSpillover = vi.mocked(spillover);
 
 import { getSeries } from '@/services/waterdata/observations.js';
+import { getSiteDataCatalog } from '@/services/waterdata/site-data-catalog.js';
 
 const mockGetSeries = vi.mocked(getSeries);
 
 let water: WaterDataFake;
 
 beforeEach(() => {
+  vi.mocked(getSiteDataCatalog).mockRejectedValue(serviceUnavailable('Catalog unavailable'));
   water = createWaterDataFake();
   water.install();
 });
@@ -391,8 +398,6 @@ describe('waterGetSeries', () => {
   });
 
   it('throws no_data_for_range when service returns empty array', async () => {
-    // An unknown site and an out-of-range window both return no series; no_data_for_range is the
-    // more actionable error (callers can retry inside the site's record bounds).
     mockGetSeries.mockResolvedValue([]);
     const input = {
       site: '99999999',
@@ -420,7 +425,7 @@ describe('waterGetSeries', () => {
     });
   });
 
-  it('points no_data_for_range recovery at the catalog record bounds, never water_find_sites (#52)', async () => {
+  it('points the declared no_data_for_range recovery at the catalog record bounds, never water_find_sites (#52)', async () => {
     mockGetSeries.mockResolvedValue([]);
     const result = await runToolContract(waterGetSeries, {
       site: '99999999',
@@ -1507,6 +1512,74 @@ describe('waterGetSeries', () => {
       expect(allText(result.content)).not.toContain('Default daily');
     });
 
+    /** A daily series with a value on each day of January 2024 listed; a negative day is no data. */
+    function onDays(days: number[], overrides: Partial<NwisTimeSeries> = {}) {
+      return makeSeries(0, {
+        ...overrides,
+        values: days.map((day) => ({
+          dateTime: `2024-01-${String(Math.abs(day)).padStart(2, '0')}T00:00:00.000`,
+          value: day < 0 ? '' : '1',
+          qualifiers: ['A'],
+        })),
+      });
+    }
+
+    it.each([
+      ['fills days inside the default’s span', [1, 2, 9, 10], [1, 2, 3, 4, 9, 10]],
+      ['reaches past it only with no-data records', [2, 3, 9], [-1, 2, 3, 4, 9, -10, -11]],
+      ['starts later and ends with it', [1, 9], [2, 3, 4, 9]],
+      ['reaches past it with fewer records', [1, 2, 3, 4], [4, 5, 6]],
+    ])('stays silent when a statistic with other days %s (#71)', async (_case, mean, other) => {
+      mockGetSeries.mockResolvedValue([onDays(mean), onDays(other, median)]);
+      const result = await runToolContract(waterGetSeries, SPILLING_INPUT);
+      expect(result.structuredContent).toMatchObject({ statCd: '00003' });
+      expect(result.structuredContent).not.toHaveProperty('notice');
+    });
+
+    it.each([
+      [
+        'before its first value',
+        [5, 6, 10],
+        [3, 5, 6, 10],
+        '2024-01-05 to 2024-01-10',
+        '2024-01-03 to 2024-01-10',
+      ],
+      [
+        'after its last value',
+        [1, 2, -12],
+        [1, 2, 3],
+        '2024-01-01 to 2024-01-02',
+        '2024-01-01 to 2024-01-03',
+      ],
+      ['on both sides', [5, 6], [1, 5, 9], '2024-01-05 to 2024-01-06', '2024-01-01 to 2024-01-09'],
+    ])(
+      'names both spans when a statistic with more records reaches %s (#71)',
+      async (_case, mean, other, meanSpan, otherSpan) => {
+        const longer = mean.length < other.length ? other : [...other, -28];
+        mockGetSeries.mockResolvedValue([onDays(mean), onDays(longer, median)]);
+        const result = await runToolContract(waterGetSeries, SPILLING_INPUT);
+        const { notice } = result.structuredContent as { notice: string };
+        expect(notice).toContain(
+          `has ${mean.length} records in this range, with values from ${meanSpan}.`,
+        );
+        expect(notice).toContain(`has ${longer.length} records, with values from ${otherSpan}.`);
+        expect(notice).toContain(`pass statCd="00008" and methodId="${median.methodId}"`);
+        expect(allText(result.content)).toContain(notice);
+      },
+    );
+
+    it('passes over the longest series when only a shorter one reaches past the default (#71)', async () => {
+      mockGetSeries.mockResolvedValue([
+        onDays([1, 5, 9]),
+        onDays([1, 2, 3, 4, 5, 9], { statCd: '00001', statName: 'Maximum', methodId: '11' }),
+        onDays([1, 5, 9, 12], median),
+      ]);
+      const result = await runToolContract(waterGetSeries, SPILLING_INPUT);
+      const { notice } = result.structuredContent as { notice: string };
+      expect(notice).toContain('Median (statCd 00008) has 4 records');
+      expect(notice).not.toContain('Maximum');
+    });
+
     it('does not infer a different statistic when the selected code is unknown', async () => {
       mockGetSeries.mockResolvedValue([
         makeSeries(1, { statCd: '', statName: null }),
@@ -1525,7 +1598,9 @@ describe('waterGetSeries', () => {
         canvas_id: 'canvas0001',
       });
       expect(result.structuredContent).toMatchObject({
-        notice: expect.stringContaining('Mean (statCd 00003) has 1 record in this range.'),
+        notice: expect.stringContaining(
+          'Mean (statCd 00003) has 1 record in this range, with a value only on 2024-01-01. Median (statCd 00008) has 2 records, with values from 2024-01-01 to 2024-01-02.',
+        ),
       });
       expect(allText(result.content)).toContain('nothing was staged on canvas "canvas0001"');
     });
@@ -1539,9 +1614,13 @@ describe('waterGetSeries', () => {
       mockGetSeries.mockResolvedValue([min, alternative]);
       const result = await runToolContract(waterGetSeries, SPILLING_INPUT);
       expect(result.structuredContent).toMatchObject({
-        notice: expect.stringContaining('Minimum (statCd 00002) has 2 records'),
+        notice: expect.stringContaining(
+          'Minimum (statCd 00002) has 2 records in this range, with a value only on 2024-01-01.',
+        ),
       });
-      expect(allText(result.content)).toContain('2024-01-04. unnamed (statCd 00008) has 3 records');
+      expect(allText(result.content)).toContain(
+        'unnamed (statCd 00008) has 3 records, with values from 2024-01-01 to 2024-01-02.',
+      );
     });
 
     it.each([
@@ -1594,6 +1673,37 @@ describe('waterGetSeries', () => {
     );
   });
 
+  describe('names this server gives the site and the series elsewhere (#76)', () => {
+    const range = { parameterCd: '00060', startDate: '2023-01-01', endDate: '2024-12-31' };
+
+    it.each([
+      ['siteNumber', 'timeSeriesId'],
+      ['site_number', 'time_series_id'],
+      ['siteId', 'methodId'],
+    ])('takes %s as site and %s as methodId', async (site, series) => {
+      mockGetSeries.mockResolvedValue([
+        makeSeries(3, { statCd: '00003', methodId: '31' }),
+        makeSeries(3, { statCd: '00003', methodId: '32' }),
+      ]);
+      const args: Record<string, string> = { ...range, [site]: 'USGS-1646500', [series]: '32' };
+      const result = await runToolContract(waterGetSeries, args as never);
+      expect(mockGetSeries.mock.calls[0]?.[0].site).toBe('01646500');
+      expect(result.structuredContent).toMatchObject({ siteNumber: '01646500', methodId: '32' });
+    });
+
+    it('refuses an alias beside its input, and a list where one site is read', async () => {
+      for (const args of [
+        { siteNumber: '01646500', site: '01646500' },
+        { site: '01646500', methodId: '31', timeSeriesId: '32' },
+        { sites: ['01646500'] },
+      ]) {
+        const result = await runToolContract(waterGetSeries, { ...range, ...args } as never);
+        expect(result.isError).toBe(true);
+      }
+      expect(mockGetSeries).not.toHaveBeenCalled();
+    });
+  });
+
   describe('canvas handoff notice (#34)', () => {
     it('stages and echoes the canonical site and keeps both notices', async () => {
       mockGetSeries.mockResolvedValue([makeSeries(600)]);
@@ -1611,6 +1721,23 @@ describe('waterGetSeries', () => {
       expect(text).toContain('site=01646500');
       expect(text.split('1646500 → 01646500')).toHaveLength(2);
       expect(text).toContain('Staged all 600 records');
+    });
+
+    it('reads and stages a prefixed site ID under its bare number', async () => {
+      mockGetSeries.mockResolvedValue([makeSeries(600)]);
+      stageCanvas();
+      mockSpill(5);
+      const result = await runToolContract(waterGetSeries, {
+        ...SPILLING_INPUT,
+        site: 'USGS-01646500',
+      });
+      expect(mockGetSeries.mock.calls[0]?.[0].site).toBe('01646500');
+      expect(result.structuredContent).toMatchObject({
+        siteNumber: '01646500',
+        query: { site: '01646500' },
+        table_name: 'water_series_01646500_00060_dv_20230101_20241231',
+        notice: expect.stringContaining('Removed the USGS prefix (USGS-01646500 → 01646500).'),
+      });
     });
 
     it('names water_dataframe_describe before water_dataframe_query and carries the table name', async () => {

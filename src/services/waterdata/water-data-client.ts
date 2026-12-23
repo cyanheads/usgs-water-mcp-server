@@ -55,9 +55,13 @@ export interface OgcPage<T> {
   nextUrl: URL | null;
 }
 
-/** A tool call's requests: its cancellation signal and one fresh budget. */
-export function startRequest(ctx: Context, operation: string): WaterDataRequest {
-  return { ctx, deadline: startDeadline(), operation, signal: ctx.signal };
+/** A tool call's requests: its cancellation signal and one budget, a fresh one unless given. */
+export function startRequest(
+  ctx: Context,
+  operation: string,
+  deadline: RequestDeadline = startDeadline(),
+): WaterDataRequest {
+  return { ctx, deadline, operation, signal: ctx.signal };
 }
 
 /**
@@ -103,7 +107,11 @@ const pacers = {
 const LinksSchema = z.array(z.object({ rel: z.string(), href: z.string() })).optional();
 
 /** The call's budget ran out — before a request could start, or during the retry ladder. */
-function deadlineExceeded(request: WaterDataRequest, retryAttempts: number, cause?: unknown) {
+export function deadlineExceeded(
+  request: WaterDataRequest,
+  retryAttempts: number,
+  cause?: unknown,
+): McpError {
   const { deadline, operation } = request;
   const when =
     retryAttempts === 0
@@ -122,7 +130,8 @@ function deadlineExceeded(request: WaterDataRequest, retryAttempts: number, caus
   );
 }
 
-function isRetryDeadline(error: unknown): error is McpError {
+/** Whether `error` is {@link deadlineExceeded}'s: a call's budget ran out, not the upstream. */
+export function isRetryDeadline(error: unknown): error is McpError {
   return (
     error instanceof McpError &&
     error.code === JsonRpcErrorCode.Timeout &&

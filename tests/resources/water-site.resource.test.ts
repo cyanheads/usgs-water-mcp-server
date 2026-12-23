@@ -193,6 +193,20 @@ describe('waterSiteResource errors at the fetch seam', () => {
     expect(water.requests[0]?.url.searchParams.get('monitoring_location_number')).toBe('01646500');
   });
 
+  it('looks up the bare number from a prefixed URI', async () => {
+    water.route(
+      resolverRoute(),
+      detailRoute(() => jsonResponse(waterDataFixture('site-detail-01646500.json'))),
+    );
+    const params = resource.params!.parse({ siteId: 'USGS-01646500' });
+    const ctx = createMockContext({
+      uri: new URL('usgs-water://site/USGS-01646500'),
+      errors: resource.errors,
+    });
+    expect(await resource.handler(params, ctx)).toMatchObject({ siteNumber: '01646500' });
+    expect(water.requests[0]?.url.searchParams.get('monitoring_location_number')).toBe('01646500');
+  });
+
   it('answers not_found, pointing at water_get_site_data_catalog, when no location has the number', async () => {
     water.route(
       ogcRoute('monitoring-locations', () => jsonResponse(ogcPage([])), {
