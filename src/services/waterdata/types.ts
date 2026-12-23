@@ -201,10 +201,4 @@ export type ObservedSeries = NwisTimeSeries | FieldSeries | PeakSeries;
 
 /** Condition classification based on percentile comparison. */
 export type PercentileClass =
-  | 'record-high'
-  | 'above-normal'
-  | 'normal'
-  | 'below-normal'
-  | 'low'
-  | 'record-low'
-  | 'unknown';
+  'record-high' | 'above-normal' | 'normal' | 'below-normal' | 'low' | 'record-low' | 'unknown';

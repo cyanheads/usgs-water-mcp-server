@@ -37,8 +37,7 @@ export interface CatalogParameter {
 
 /** A search result: a curated entry, or a catalog record for a code outside the curated table. */
 export type ParameterEntry =
-  | (CuratedParameter & { source: 'curated' })
-  | (CatalogParameter & { source: 'usgs-catalog' });
+  (CuratedParameter & { source: 'curated' }) | (CatalogParameter & { source: 'usgs-catalog' });
 
 /** The fields of one catalog record this reader relies on. */
 const CatalogFeatureSchema = z.object({
