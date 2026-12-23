@@ -2,9 +2,9 @@
 
 **Server:** usgs-water-mcp-server
 **Version:** 0.8.0
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -197,7 +197,8 @@ src/
       cql2-text.ts                      # CQL2-text literals for OGC filter queries
       curated-parameters.ts             # Curated well-known parameter codes (shared by the tool and the resource) and the depth-below-surface code set
       day-statistics.ts                 # Day-of-year percentiles and period of record for many sites from the Statistics API, chunked under its URL limit; daily-mean series pairing by time-series ID
-      input-schemas.ts                  # Shared Zod input schemas (site numbers, parameter codes, filters)
+      empty-series.ts                   # Why a series query matched no records, from one catalog read
+      input-schemas.ts                  # Shared Zod input schemas (site numbers, parameter codes, filters), site-number notice, site input aliases
       observation-series.ts             # Assembles continuous/daily rows and series metadata into time series: labels, qualifier codes, local timestamps
       observations.ts                   # getReadings/getSeries — continuous, daily, field-measurement, peak, and time-series-metadata reads; 366-day instantaneous chunks
       parameter-catalog.ts              # USGS parameter-code catalog reader (OGC API, 24h cache, single-flight) + search
@@ -207,7 +208,7 @@ src/
       site-discovery.ts                 # monitoring-locations plus latest-* and peaks collections: site search, lastObservedAt, observedWithin
       site-local-time.ts                # Site-local timestamps and day windows from the time-zone-codes table
       site-resolver.ts                  # Bare site number → agency-prefixed monitoring location (any agency), TTL-cached
-      state-fips-codes.ts               # State and territory postal code → FIPS state code
+      state-fips-codes.ts               # State and territory postal code ↔ FIPS state code
       statistic-codes.ts                # statistic-codes collection reader (24h cache): statName for daily series
       types.ts                          # Domain types (NwisSite, NwisTimeSeries, NwisValueRecord, PercentileClass, etc.)
       water-data-client.ts              # Request core for the OGC collections and the Statistics API: key header, retries, paging, 429 cooldown, fail-fast request scope

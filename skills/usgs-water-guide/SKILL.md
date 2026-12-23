@@ -4,7 +4,7 @@ description: Gates and workflows for the water_* tools over USGS stream gages an
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -21,9 +21,9 @@ Not covered:
 
 | Identifier | Comes from | Goes to |
 |:--|:--|:--|
-| Site number (8–15 digits, usually 15 for wells) | water_find_sites | every site tool. Keep it as text. If a spreadsheet drops the first zero, a seven-digit input gets one zero back. Check the correction in `notice` and use the padded number in follow-ups |
+| Site number (8–15 digits, usually 15 for wells) | water_find_sites | every site tool. Keep it as text. A USGS prefix (`USGS-01646500`) is accepted and removed; drop any other agency's prefix (`MO005-364643089212301`) yourself and pass the digits. If a spreadsheet drops the first zero, a seven-digit input gets one zero back. Check the correction in `notice` and use the corrected number in follow-ups |
 | `countyCd` (5-digit FIPS) | expanded water_find_sites rows: `stateCd` (2-digit FIPS) followed by `countyCd` (3 digits), e.g. `24` + `047` → `24047`; or a FIPS lookup outside this server | water_find_sites |
-| `stateCd` input (2 letters, `MD`) | the user | water_find_sites. The output `stateCd` is the FIPS number and is not accepted back |
+| `stateCd` input (2 letters, `MD`) | the user | water_find_sites, alone: a `countyCd` already names its state. The output `stateCd` is the FIPS number and is not accepted back |
 | `huc` (2 or 8 digits) | first 8 digits of a site's `hucCd` | water_find_sites |
 | Parameter code (5 digits) | water_list_parameters; better, the site's own rows in water_get_site_data_catalog | every data tool |
 | `methodId` (a 32-character time-series ID; a field series' is a 36-character hyphenated UUID) | `methodId` / `otherSeries[].methodId` in water_get_readings or water_get_series, or `timeSeriesId` on a water_get_site_data_catalog row of the same `seriesType`. Daily and instantaneous IDs differ for the same sensor, and a site holds one field series per `readingType` | water_get_series |
@@ -39,7 +39,7 @@ Not covered:
 
 **water_get_conditions looks back two hours.** It takes up to 500 site numbers and one parameter, ranks the first 100 distinct ones, and returns the rest in `deferredSites`. A site read with no reading in the last two hours is listed in `missingSites`, whether it reported this morning, is dormant, never measured the parameter, or does not exist; the call fails with `no_data_for_parameter` only when no site read has a reading and none was deferred. With one site the message tells the cases apart: a silent gage's says the site reports the parameter but sent no value in the window and points to water_get_readings with a longer period, a nonexistent site's says no monitoring location has the number; with several sites one message names every site. To tell a listed site's case apart, call water_get_readings with `period: "P1D"` or `"P7D"`, or read water_get_site_data_catalog: `not_found` means no such site, an empty `series` list means the parameter was never measured, and `endDate` is the last report.
 
-**Unknown site or no data?** water_get_series answers a nonexistent site number with the same `no_data_for_range` reason a real site with no data gets, and water_get_conditions lists it in `missingSites` beside the real sites with no recent reading (a call that finds none fails with `no_data_for_parameter`; for one site only that message says no monitoring location has the number). water_get_site_data_catalog returns `not_found` for a site that doesn't exist.
+**Unknown site or no data?** water_get_series fails with `no_data_for_range` for every empty result, and its message says which kind it is: no location has the number, the site has no series of the parameter, it holds the parameter only as another series type or statistic (each listed with its dates), the dates fall outside the listed range, or the series has a gap there. Follow its recovery before trying other dates. A message that names no cause (the site may not exist, or just no data in the requested range) means the catalog could not be read; check with water_get_site_data_catalog. The listed dates are UTC and can lag, and a series listed without dates usually holds no records. water_get_conditions lists an unknown site in `missingSites` beside the real sites with no recent reading (a call that finds none fails with `no_data_for_parameter`; for one site only that message says no monitoring location has the number). water_get_site_data_catalog returns `not_found` for a site that doesn't exist.
 
 **A well has continuous-sensor values, hand-measured values, or both.** With only `siteType: "GW"` and `parameterCd: "72019"`, water_find_sites returns every well that ever reported, and the wells measured by hand usually far outnumber the instrumented ones. For a live sensor, add `hasDataTypeCd: "iv"` and `observedWithin`, or confirm each well has recent values; water_get_readings and water_get_conditions read continuous sensors only, so a hand-measured well returns nothing from them. For hand-measured levels, filter with `hasDataTypeCd: "gw"` and call water_get_series with `seriesType: "field"`; the well's water_get_site_data_catalog rows with `seriesType` `field` give the date range, and each reading type (`readingType`) is its own series with its own `methodId`. A field series has no statistic: omit `statCd`. A field measurement is one value on one visit, so a series is sparse and carries no daily percentile ranking.
 
@@ -59,10 +59,10 @@ Not covered:
 
 - **Instantaneous timestamps carry each site's own UTC offset.** Sites in one state can differ: New Mexico wells in one response read `-06:00` and `-07:00`. Compare instants, not clock strings. A site with no known time zone reports in UTC, offset `+00:00`. Daily `dateTime` is a bare date at midnight with no offset. A field or peak `dateTime` is the instant on the site's clock when a time of day was recorded, and a bare `YYYY-MM-DD` when not; `unknownDatePart` (`month` or `day`) marks a date USGS filled in to the 1st, and the site-local date can be a day before the upstream's UTC date.
 - **water_get_series dates are site-local calendar days, and `endDate` is inclusive.** An instantaneous request for one date returns 00:00 through the last reading before midnight, local time.
-- **Daily values lag.** The newest daily value is from yesterday at best; today has no daily mean yet. Today's level comes from water_get_readings or an instantaneous series.
+- **Daily values lag.** The newest daily value is usually from yesterday or earlier, and today has no daily mean yet. Today's level comes from water_get_readings or an instantaneous series.
 - **Reporting intervals vary by site,** from every minute to hourly. A 5-minute gage produces 288 records a day and a 1-minute gage 1,440, so a few days of instantaneous data is usually staged rather than returned whole inline; check `truncated`.
 - **Catalog bounds are UTC and can lag.** A current `endDate` can trail the latest reading by most of a day. For the earliest available observation, check `beginDate` across sensors and statistics. USGS retains provisional non-primary data (`primary: false`) for 120 days. The start of that window can move and tells you little about when the sensor was installed. `primary: null` leaves status unknown, including for field rows. Check the actual observations for gaps.
-- **A daily mean may end early.** When a default series has fewer records than another statistic, the notice identifies the alternative. If the question permits a different statistic, pass its `statCd` and `methodId` together. A median answers a different question from a mean. Counts include no-data records.
+- **A daily mean may start late or end early.** When another statistic has more records and values outside the default's first-to-last span, the notice gives both spans and identifies the alternative. No notice does not mean the statistics match day for day; `otherSeries` has every count. If the question permits a different statistic, pass its `statCd` and `methodId` together. A median answers a different question from a mean. Counts include no-data records.
 
 ## Workflows
 
