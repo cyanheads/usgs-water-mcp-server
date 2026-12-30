@@ -30,7 +30,7 @@ None — this server is data-oriented; no recurring analysis templates worth str
 
 ## Overview
 
-USGS Water Data MCP Server exposes real-time and historical water data from the USGS Water Data APIs: the OGC collections (`api.waterdata.usgs.gov/ogcapi/v1`) the Samples Data API (`/samples-data`) and the Statistics API (`api.waterdata.usgs.gov/statistics/v0`). NWS and GageStats supply flood information. Coverage: ~8,000 active stream gages and thousands of groundwater wells across the US and territories. Data is public and needs no key; an optional `USGS_API_KEY` raises the rate limit.
+The server reads the OGC collections (`api.waterdata.usgs.gov/ogcapi/v1`), Samples Data API (`/samples-data`) and Statistics API (`/statistics/v0`) from USGS Water Data. NWS and GageStats supply flood information. Coverage includes about 8,000 active stream gages and thousands of groundwater wells across the US and territories. The public data needs no key. An optional `USGS_API_KEY` raises the Water Data rate limit.
 
 Primary use cases: see whether a river is running unusually high or low for the date before a trip; pull a streamflow time series for trend analysis; compare current groundwater depth against historical norms; find nearby monitoring sites for a region of interest.
 
@@ -286,7 +286,7 @@ Use the USGS GageStats estimates for discharge, retaining study identity and rec
 
 ### Error handling: the API's JSON error body
 
-**Decision:** The request core reads each non-2xx response's own JSON error body — `{ error: { code, message } }` from the api.data.gov gateway, `{ code, description }` from the OGC collections, `{ detail }` from the Statistics API, plain text otherwise — and raises a typed error from it: a 400 or 422 is `validationError` carrying the API's description, a 429 is `rateLimited` carrying `retryAfter`, a rejected key (`API_KEY_*`) is `configurationError`, a 5xx is `serviceUnavailable`. A complete 200 body that is not JSON or fails its schema is `serviceUnavailable` and is not retried.
+**Decision:** The Water Data client reads the gateway’s `{ error: { code, message } }`, OGC’s `{ code, description }`, the Statistics API’s `{ detail }` and plain-text errors. It maps HTTP 400 and 422 to `validationError` with the upstream description, 429 to `rateLimited` with `retryAfter`, rejected keys (`API_KEY_*`) to `configurationError` and 5xx to `serviceUnavailable`. A complete 200 response that fails JSON or CSV parsing or schema validation raises `serviceUnavailable` without a retry.
 
 **Why:** The API states what it rejected, and a tool that pattern-matched prose instead would misattribute a bad value. A body that parsed wrong once parses wrong again, so retrying it only burns the call's budget.
 
@@ -380,7 +380,7 @@ A spreadsheet can strip the leading zero from an eight-digit number, and USGS it
 
 ### Site-series metadata discovery
 
-**Decision:** Resolve identity with OGC v1 `monitoring-locations`, then read one page of `time-series-metadata` followed by `field-measurements-metadata`, paged as one list, under the same 45-second deadline, retries included. This distinguishes an unknown site from an empty filtered catalog. No cache is needed for a single page. Cursors bind canonical site number, parameter, series type, and page size; an absolute offset is reconstructed into a fixed-origin URL. Offset paging preserves position when upstream next links switch between cursor and offset styles.
+**Decision:** Resolve identity with OGC v1 `monitoring-locations` to distinguish an unknown site from an empty filtered catalog. Page through `time-series-metadata`, `field-measurements-metadata` and sample inventory under one 45-second deadline, retries included. Cursors bind the canonical site number, parameter, series type and page size. Each cursor stores the collection and absolute offset so paging survives a change in upstream continuation styles. When an optional Samples read times out, hits a rate limit or returns a request or service error, keep the OGC rows already read and return `sampleNotice` and a retry cursor. Cancellation and rejected API keys still fail the call.
 
 **Values and continuation:** Keep separate sensors/statistics, raw computation fields, null metadata, and full UTC bounds. A row maps to the series type whose collection serves its values: `Daily` to `daily`; `Points` to `instantaneous`, whatever its computation (decumulated precipitation, or one USGS labels `Unknown`), because `continuous` serves them all; `Max At Event Time` in any other period to `peak`; any other computation, such as a water-year mean, to null; every `field-measurements-metadata` row maps to `field`, with its `readingType` and null unit and computation fields. For `water_get_series`, take YYYY-MM-DD from bounds, pass a statistic only for daily data, and pass the row's `timeSeriesId` as `methodId`. Bounds may have gaps and lag observations. `nextCursor` discloses and retrieves the remaining pages, so `devcheck.config.json` exempts this cursor-paged tool from the count/truncation heuristic; no total is invented.
 
@@ -416,7 +416,7 @@ An instantaneous series can report a week beyond its listed end. When the end is
 
 ### The optional `USGS_API_KEY`
 
-**Decision:** When `USGS_API_KEY` is set, every request carries it as the `X-Api-Key` header and nowhere else. A 429 reads the limit and `Retry-After` the API states, closes that host's cooldown gate so later requests wait or fail fast inside their deadline, and surfaces as `RateLimited`; a rejected key surfaces as `ConfigurationError` naming `USGS_API_KEY`; with no key set, the same error says the request went without a key and to set one.
+**Decision:** Only requests to `api.waterdata.usgs.gov` carry `USGS_API_KEY`, in the `X-Api-Key` header. NWS and GageStats requests omit it. A 429 pauses requests to the affected API according to `Retry-After`. Subsequent calls wait or fail fast within their deadline. A rejected key surfaces as `ConfigurationError` naming `USGS_API_KEY`. If the gateway requires a key and none was sent, the error explains how to set one.
 
 **Why:** Anonymous traffic is limited per IP address per hour (1,000 on the OGC collections), which a shared or hosted deployment exhausts; a key moves the limit to the key. A single local user needs none.
 
