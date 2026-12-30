@@ -1,10 +1,10 @@
 /**
- * @fileoverview Request core for the USGS Water Data APIs: the OGC collections and the Statistics
+ * @fileoverview Request core for the USGS Water Data APIs: OGC, Samples and the Statistics
  * API on `api.waterdata.usgs.gov`. Every request carries the server's User-Agent and, when
  * `USGS_API_KEY` is set, an `X-Api-Key` header; runs under the calling tool's one deadline with
- * retries; reads and validates its JSON body inside the retry closure (an unreadable complete body
+ * retries; reads and validates its body inside the retry closure (an unreadable complete body
  * fails at once, never re-sent); and pages through OGC `next` links and Statistics `next` tokens.
- * A 429 from either host closes that host's process-wide cooldown gate until its `Retry-After`.
+ * A 429 closes the affected API's process-wide cooldown gate until its `Retry-After`.
  * @module services/waterdata/water-data-client
  */
 
@@ -98,6 +98,10 @@ const BASE_DELAY_MS = 500;
  */
 const pacers = {
   ogc: createPacer({ name: 'usgs-water-ogc', cooldown: { baseMs: 1_000, maxMs: 3_600_000 } }),
+  samples: createPacer({
+    name: 'usgs-water-samples',
+    cooldown: { baseMs: 1_000, maxMs: 3_600_000 },
+  }),
   statistics: createPacer({
     name: 'usgs-water-statistics',
     cooldown: { baseMs: 1_000, maxMs: 3_600_000 },
@@ -185,25 +189,25 @@ function parseBody<S extends z.ZodType>(
 
 /**
  * Send one GET within the call's deadline — paced per host, retried on transient failures,
- * classified at the HTTP boundary, and parsed against `schema` — and return the parsed body.
+ * classified at the HTTP boundary, and parsed before the attempt ends.
  */
-async function requestJson<S extends z.ZodType>(
+async function requestBody<T>(
   host: WaterDataHost,
   url: URL,
-  schema: S,
+  parse: (body: string) => T,
   request: WaterDataRequest,
-): Promise<z.infer<S>> {
+): Promise<T> {
   const { ctx, deadline, operation, signal } = request;
   if (deadline.remainingMs() <= 0) throw deadlineExceeded(request, 0);
   const cfg = getServerConfig();
   const keyConfigured = cfg.apiKey !== undefined;
   const headers: Record<string, string> = {
     'User-Agent': cfg.userAgent,
-    Accept: 'application/json',
+    Accept: host === 'samples' ? 'text/csv' : 'application/json',
     ...(cfg.apiKey === undefined ? {} : { 'X-Api-Key': cfg.apiKey }),
   };
 
-  const send = async (attemptSignal: AbortSignal): Promise<z.infer<S>> => {
+  const send = async (attemptSignal: AbortSignal): Promise<T> => {
     let response: Response;
     try {
       response = await fetchWithTimeout(
@@ -223,7 +227,9 @@ async function requestJson<S extends z.ZodType>(
     } catch (error) {
       throw toWaterDataError(error, host, keyConfigured);
     }
-    return parseBody(await response.text(), schema, host, operation);
+    const result = parse(await response.text());
+    if (deadline.remainingMs() <= 0) throw deadlineExceeded(request, 1);
+    return result;
   };
 
   try {
@@ -255,6 +261,32 @@ async function requestJson<S extends z.ZodType>(
     }
     throw error;
   }
+}
+
+function requestJson<S extends z.ZodType>(
+  host: 'ogc' | 'statistics',
+  url: URL,
+  schema: S,
+  request: WaterDataRequest,
+): Promise<z.infer<S>> {
+  return requestBody(
+    host,
+    url,
+    (body) => parseBody(body, schema, host, request.operation),
+    request,
+  );
+}
+
+/** Read a Samples CSV profile, using repeated query keys for lists of codes and sites. */
+export function fetchSampleCsv<T>(
+  profile: 'results/narrow' | 'locations/site' | 'activities/sampact' | `summary/${string}`,
+  query: URLSearchParams,
+  parse: (body: string) => T,
+  request: WaterDataRequest,
+): Promise<T> {
+  const url = new URL(`https://api.waterdata.usgs.gov/samples-data/${profile}`);
+  url.search = query.toString();
+  return requestBody('samples', url, parse, request);
 }
 
 /** The items URL of one collection, always asking for JSON. */

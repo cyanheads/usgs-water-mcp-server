@@ -1,0 +1,4 @@
+monitoringLocationIdentifier,characteristicGroup,characteristic,characteristicUserSupplied,resultCount,activityCount,firstActivity,mostRecentActivity
+USGS-01400640,Biological,"Chlorophyll a, corrected for pheophytin","Chlorophyll a (Chl-a), water, fluorometric method, corrected",8,8,2000-06-20,2003-09-09
+USGS-01400640,Information,".alpha.-1,2,3,4,5,6-Hexachlorocyclohexane-D6 or alpha-HCH D6","alpha-Hexachlorocyclohexane-d6 (alpha-HCH-d6), surrogate, water, filtered, NWQL schedules 2003/2033",2,2,2018-06-25,2019-06-27
+USGS-01400640,Information,"1,2-Dichloroethane-d4","1,2-Dichloroethane-d4, surrogate, water, unfiltered",4,4,2000-03-21,2022-03-16

@@ -30,8 +30,8 @@ export const SiteNumberSchema = z
 
 /**
  * What results (`siteNumber`), staged tables (`site_number`), and the site resource's URI
- * (`siteId`) call a site number, accepted as `site` by the tools that read one site. Declared
- * aliases match exactly, so each spelling is listed.
+ * (`siteId`) call a site number, accepted as `site` by the tools that read one site. Explicit
+ * aliases also work when the framework's case-style matching is disabled.
  */
 export const SITE_ALIASES = { siteNumber: 'site', site_number: 'site', siteId: 'site' } as const;
 
@@ -87,9 +87,10 @@ export const ParameterCdSchema = z
 export const ParameterCdListSchema = z
   .string()
   .regex(
-    /^\d{5}(,\d{5})*$/,
-    'Parameter codes must be 5 digits each, comma-separated with no spaces (e.g. "00060" or "00060,00065").',
-  );
+    /^\s*\d{5}(?:\s*,\s*\d{5})*\s*$/,
+    'Parameter codes must be 5 digits each, comma-separated (e.g. "00060" or "00060, 00065").',
+  )
+  .overwrite((value) => value.replaceAll(/\s+/g, ''));
 
 /**
  * ISO 8601 duration, sent as a `time` filter that ends now. The OGC collections reject a negative

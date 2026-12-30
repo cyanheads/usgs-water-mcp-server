@@ -134,6 +134,18 @@ describe('HTTP failure classification', () => {
     expect(water.requests).toHaveLength(1);
   });
 
+  it('reports an HTTP-date Retry-After in whole seconds', async () => {
+    useFakeClock();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const response = rateLimitResponse(120);
+    response.headers.set('retry-after', 'Thu, 01 Jan 2026 00:02:00 GMT');
+    water.route(mlRoute(response));
+    const error = await failure(readPage());
+    expect(error.data?.retryAfter).toBe(120);
+    expect(error.message).toContain('Retry after 120 s.');
+    expect(water.requests).toHaveLength(1);
+  });
+
   it('waits out a short Retry-After inside the deadline and retries', async () => {
     useFakeClock();
     water.route(

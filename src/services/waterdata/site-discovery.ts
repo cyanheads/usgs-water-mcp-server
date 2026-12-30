@@ -12,6 +12,7 @@ import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { NwisSite } from '@/services/waterdata/types.js';
 import { cqlIn, cqlString } from './cql2-text.js';
 import { measuredInstant, TimeOfDaySchema } from './observation-series.js';
+import { sampleSites } from './sample-discovery.js';
 import { resolveSites } from './site-resolver.js';
 import { stateFipsCode } from './state-fips-codes.js';
 import { failFast, fetchOgcItems, type WaterDataRequest } from './water-data-client.js';
@@ -72,10 +73,11 @@ const SERIES_COLLECTIONS: Record<
 
 /**
  * The `hasDataTypeCd` codes with a source on the Water Data APIs, WaterServices' aliases for `iv`
- * included. The others WaterServices took have none: `qw` moved to the samples API, `sv` site
+ * included. `qw` uses the Samples API. The others WaterServices took have none: `sv` site
  * visits carry no period of record, and `ad`, `aw`, `id` have no counterpart.
  */
-const DATA_TYPE_SOURCES: ReadonlyMap<string, SeriesSource> = new Map([
+const DATA_TYPE_SOURCES: ReadonlyMap<string, SeriesSource | 'samples'> = new Map([
+  ['qw', 'samples'],
   ['iv', 'continuous'],
   ['uv', 'continuous'],
   ['rt', 'continuous'],
@@ -85,7 +87,7 @@ const DATA_TYPE_SOURCES: ReadonlyMap<string, SeriesSource> = new Map([
 ]);
 
 /** The accepted `hasDataTypeCd` codes as messages and descriptions name them. */
-export const DATA_TYPE_CODES = '"iv" (aliases "uv", "rt"), "dv", "gw", "pk"';
+export const DATA_TYPE_CODES = '"iv" (aliases "uv", "rt"), "dv", "gw", "pk", "qw"';
 
 /**
  * Series read when `hasDataTypeCd` is omitted. Peaks are left out: every peak is also a
@@ -201,9 +203,10 @@ function scopeOf(params: FindSitesParams): Scope {
   return { pairs, clauses };
 }
 
-function seriesSources(hasDataTypeCd: string | undefined): readonly SeriesSource[] {
-  if (hasDataTypeCd === undefined) return DEFAULT_SOURCES;
+function seriesSources(hasDataTypeCd: string | undefined) {
+  if (hasDataTypeCd === undefined) return { series: DEFAULT_SOURCES, samples: false };
   const sources = new Set<SeriesSource>();
+  let samples = false;
   for (const raw of hasDataTypeCd.split(',')) {
     const source = DATA_TYPE_SOURCES.get(raw.trim().toLowerCase());
     if (!source) {
@@ -211,9 +214,10 @@ function seriesSources(hasDataTypeCd: string | undefined): readonly SeriesSource
         `hasDataTypeCd "${raw.trim()}" has no source in the USGS Water Data APIs. Accepted codes: ${DATA_TYPE_CODES}.`,
       );
     }
-    sources.add(source);
+    if (source === 'samples') samples = true;
+    else sources.add(source);
   }
-  return [...sources];
+  return { series: [...sources], samples };
 }
 
 function buildQuery(pairs: [string, string][], clauses: string[], properties: string[]) {
@@ -326,7 +330,7 @@ export function findSites(
     const scope = scopeOf(params);
     const sources = seriesSources(params.hasDataTypeCd);
     const properties = params.siteOutput === 'expanded' ? EXPANDED_PROPERTIES : BASIC_PROPERTIES;
-    const [locations, newest] = await Promise.all([
+    const [locations, newest, samples] = await Promise.all([
       fetchOgcItems(
         'monitoring-locations',
         buildQuery(scope.pairs, scope.clauses, properties),
@@ -335,12 +339,19 @@ export function findSites(
       ),
       newestObservations(
         scope,
-        sources,
+        sources.series,
         params.parameterCd?.split(','),
         params.observedWithin,
         scoped,
       ),
+      sources.samples ? sampleSites(params, scoped) : undefined,
     ]);
+    if (samples)
+      for (const [id, instant] of samples) {
+        const previous = newest.get(id);
+        if (previous === undefined || (instant !== null && (!previous || instant > previous)))
+          newest.set(id, instant);
+      }
     const narrowed =
       params.parameterCd !== undefined ||
       params.hasDataTypeCd !== undefined ||

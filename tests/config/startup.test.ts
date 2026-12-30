@@ -105,7 +105,8 @@ describe.each(['bun', node])('%s startup configuration', (runtime) => {
     async (flag) => {
       const result = await startupTools(runtime, flag);
       expect(result.tools.includes('water_dataframe_drop')).toBe(flag === 'true');
-      expect(result.tools).toHaveLength(flag === 'true' ? 9 : 8);
+      expect(result.tools).toContain('water_get_samples');
+      expect(result.tools).toHaveLength(flag === 'true' ? 10 : 9);
       expect(result.canvasReason).toBe('canvas_not_found');
       if (flag === 'true')
         expect(result.drop).toMatchObject({

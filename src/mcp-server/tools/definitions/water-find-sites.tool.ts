@@ -49,11 +49,8 @@ const SITE_CAP = 500;
 const DEFAULT_LIMIT = 25;
 
 /**
- * Columns of the staged site table, in order, with their declared types. Declared rather than
- * sniffed from the first rows: a sample of whole numbers (a state's contributing areas, a basic-mode
- * longitude) types a column BIGINT, which query rows return as strings and which truncates a later
- * fraction, and a column null throughout the sample (every expanded-only field in basic mode) types
- * VARCHAR. last_observed_at stays the UTC ISO 8601 string the inline rows carry.
+ * Keep the same numeric types even for a result containing only integers or nulls.
+ * last_observed_at stays the UTC ISO 8601 string the inline rows carry.
  */
 const SITE_TABLE_COLUMNS = {
   site_number: 'VARCHAR',
@@ -122,16 +119,16 @@ export const waterFindSites = tool('water_find_sites', {
         'Site type filter. Common codes: "ST" (stream), "GW" (groundwater well), "LK" (lake/reservoir), "SP" (spring), "AT" (atmosphere), "OC" (ocean), "ES" (estuary). A major type includes its subtypes ("ST" also matches "ST-CA", "ST-DCH", "ST-TS"); a subtype matches only itself. Comma-separate multiple types (e.g. "ST,GW").',
       ),
     parameterCd: ParameterCdListSchema.optional().describe(
-      '5-digit parameter code each returned site has ever reported (e.g. "00060" for discharge) — a site whose record ended years ago still matches; read lastObservedAt, or set observedWithin to keep only sites reporting now. Matched against the series hasDataTypeCd selects (continuous, daily, and field-measurement series when it is omitted), never discrete water-quality samples, so a site with only lab-analyzed samples for the code does not match. Use water_list_parameters to discover codes. Comma-separate multiple codes with no spaces (e.g. "00060,00065").',
+      '5-digit parameter code each returned site has ever reported (e.g. "00060" for discharge) — a site whose record ended years ago still matches; read lastObservedAt, or set observedWithin to keep only sites reporting now. Matched against the series hasDataTypeCd selects (continuous, daily, and field-measurement series when it is omitted). Set hasDataTypeCd="qw" to search discrete water-quality samples. Use water_list_parameters to discover codes. Comma-separate multiple codes (e.g. "00060, 00065").',
     ),
     hasDataTypeCd: z
       .string()
       .optional()
       .describe(
-        'Require sites that have ever reported data of this type: "iv" (instantaneous, continuous record; "uv" and "rt" are aliases), "dv" (daily values), "gw" (groundwater-level field measurements), "pk" (annual peaks). No other code has a source. Comma-separate multiple types. A discontinued site still matches — read lastObservedAt, or set observedWithin to keep only sites reporting now.',
+        'Require sites that have ever reported data of this type: "iv" (instantaneous, continuous record; "uv" and "rt" are aliases), "dv" (daily values), "gw" (groundwater-level field measurements), "pk" (annual peaks), "qw" (discrete water-quality samples for water_get_samples). Comma-separate multiple types. A discontinued site still matches — read lastObservedAt, or set observedWithin to keep only sites reporting now.',
       ),
     observedWithin: PeriodSchema.optional().describe(
-      'ISO 8601 duration ending now, the form water_get_readings period takes (e.g. "P7D", "PT6H", "P1Y"). Keeps only sites whose lastObservedAt falls inside it — sites reporting now, not discontinued ones. Counts the series parameterCd and hasDataTypeCd select, or any continuous, daily, or field-measurement series when both are omitted. Daily values carry a date only, as does a field measurement or peak with no recorded time of day, and daily values publish a day or two late, so a window under "P3D" can drop a site that reports daily values only. A site last observed by a field measurement or peak is kept by its date, so its lastObservedAt can fall up to a day before the window starts.',
+      'ISO 8601 duration ending now, the form water_get_readings period takes (e.g. "P7D", "PT6H", "P1Y"). Keeps only sites whose lastObservedAt falls inside it — sites reporting now, not discontinued ones. Counts the series parameterCd and hasDataTypeCd select, or any continuous, daily, or field-measurement series when both are omitted. For qw, checks each sample activity using its recorded time and zone, or its date alone when no time is recorded. Daily values carry a date only, as does a field measurement or peak with no recorded time of day, and daily values publish a day or two late, so a window under "P3D" can drop a site that reports daily values only. A site last observed by a field measurement or peak is kept by its date, so its lastObservedAt can fall up to a day before the window starts.',
     ),
     siteOutput: z
       .enum(['basic', 'expanded'])
@@ -221,7 +218,7 @@ export const waterFindSites = tool('water_find_sites', {
               .string()
               .nullable()
               .describe(
-                'UTC time (ISO 8601) of the newest observation among this site’s series that match parameterCd and hasDataTypeCd — any continuous, daily, or field-measurement series when both are omitted. A field measurement or peak counts from its recorded time of day; a daily value, or a field measurement or peak with no recorded time of day, carries a date only and counts from 00:00 UTC on it. A time years in the past marks a discontinued site. Null when the site has no matching series, or none with a recorded time.',
+                'UTC time (ISO 8601) of the newest observation among this site’s series that match parameterCd and hasDataTypeCd — any continuous, daily, or field-measurement series when both are omitted. A field measurement or peak counts from its recorded time of day; a daily value, or a field measurement or peak with no recorded time of day, carries a date only and counts from 00:00 UTC on it. Sample times count only with observedWithin. An unrestricted qw search supplies no timestamp. A time years in the past marks a discontinued site. Null when the site has no matching series, or none with a recorded time.',
               ),
           })
           .describe('A USGS monitoring site with location, type, and when it last reported.'),
@@ -351,9 +348,9 @@ export const waterFindSites = tool('water_find_sites', {
     {
       reason: 'canvas_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The supplied canvas_id names a canvas that never existed or has expired. Raised before any USGS request, so no upstream call is spent on it.',
+      when: 'The supplied canvas_id names a canvas that never existed, expired, or was evicted. Raised before any USGS request, so no upstream call is spent on it.',
       recovery:
-        'Omit canvas_id to stage this match set on a fresh canvas, or pass an id returned by a call that is still within its canvas lifetime.',
+        'Omit canvas_id to stage this match set on a fresh canvas, or pass the id of another active canvas.',
       thrownBy: 'service',
     },
     {
@@ -470,9 +467,13 @@ export const waterFindSites = tool('water_find_sites', {
     }
 
     if (sites.length === 0) {
+      const guidance =
+        input.parameterCd && !input.hasDataTypeCd
+          ? `${NO_SITES_RECOVERY} For discrete water-quality samples, set hasDataTypeCd="qw".`
+          : NO_SITES_RECOVERY;
       const hint = input.bbox
-        ? `Check that bbox uses longitude first (west,south,east,north). ${NO_SITES_RECOVERY}`
-        : NO_SITES_RECOVERY;
+        ? `Check that bbox uses longitude first (west,south,east,north). ${guidance}`
+        : guidance;
       throw ctx.fail('no_sites_found', 'No USGS sites match the specified filters.', {
         recovery: { hint },
       });
@@ -496,7 +497,7 @@ export const waterFindSites = tool('water_find_sites', {
     let canvasId: string | undefined;
     let tableName: string | undefined;
     if (canvas && exceedsCap) {
-      instance ??= await canvas.acquire(undefined, ctx);
+      instance ??= await canvas.acquire(undefined, ctx, { signal: ctx.signal });
       // The name carries every dimension that changes the staged rows: a readable scope and
       // siteType, then a digest over the whole filter set. registerTable is DROP + CREATE, so a
       // name that collapsed two different queries would replace one result set with the other and
@@ -536,6 +537,13 @@ export const waterFindSites = tool('water_find_sites', {
     const nextPage = truncated ? ' Advance offset by limit for the next page.' : '';
     const pageRange = `sites ${input.offset + 1} to ${input.offset + page.length} of ${upstreamTotal}`;
     const notices: string[] = [];
+    if (input.hasDataTypeCd?.split(',').some((code) => code.trim().toLowerCase() === 'qw')) {
+      notices.push(
+        input.observedWithin
+          ? 'Sample recency uses recorded offsets or dates for date-only activities. A sample time without a known zone cannot establish recency.'
+          : 'The sample site inventory has no timestamps. lastObservedAt reflects only other selected data types, or null. Use water_get_samples for activity dates.',
+      );
+    }
     if (redundantState) {
       notices.push(
         `Searched by countyCd alone; stateCd was not needed, because every county sent is in ${redundantState}.`,
@@ -628,7 +636,7 @@ export const waterFindSites = tool('water_find_sites', {
         `### ${s.siteName} (${s.siteNumber})`,
         `**Type:** ${s.siteType} | **Lat/Lon:** ${s.latitude}, ${s.longitude}`,
       );
-      lines.push(`**Last observed:** ${s.lastObservedAt ?? 'none recorded'}`);
+      lines.push(`**Last observed:** ${s.lastObservedAt ?? 'unknown'}`);
       // HUC, state, and county each render only when present — USGS assigns no HUC to some sites,
       // and state/county populate in expanded mode only. Building the line from the parts that
       // exist keeps an absent field from printing a bare label (the #22 blank "HUC:" regression).

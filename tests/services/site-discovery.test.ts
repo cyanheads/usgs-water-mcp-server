@@ -368,7 +368,7 @@ describe('findSites: hasDataTypeCd', () => {
     for (const c of collections) expect(sent(c)).toHaveLength(1);
   });
 
-  it.each(['qw', 'sv', 'ad', 'aw', 'id', 'all', 'xyz', 'iv,qw'])(
+  it.each(['sv', 'ad', 'aw', 'id', 'all', 'xyz', 'iv,sv'])(
     'refuses %j, naming the accepted codes, before any request',
     async (hasDataTypeCd) => {
       const error = await rejection(
@@ -380,7 +380,7 @@ describe('findSites: hasDataTypeCd', () => {
       });
       const bad = hasDataTypeCd.split(',').at(-1);
       expect(error.message).toBe(
-        `hasDataTypeCd "${bad}" has no source in the USGS Water Data APIs. Accepted codes: "iv" (aliases "uv", "rt"), "dv", "gw", "pk".`,
+        `hasDataTypeCd "${bad}" has no source in the USGS Water Data APIs. Accepted codes: "iv" (aliases "uv", "rt"), "dv", "gw", "pk", "qw".`,
       );
       expect(water.requests).toHaveLength(0);
     },
@@ -985,7 +985,7 @@ describe('water_find_sites on the OGC collections', () => {
   });
 
   it('refuses an unsupported hasDataTypeCd with the accepted codes on both surfaces', async () => {
-    const result = await runToolContract(tool, { stateCd: 'MD', hasDataTypeCd: 'qw' });
+    const result = await runToolContract(tool, { stateCd: 'MD', hasDataTypeCd: 'sv' });
     expect(result.structuredContent).toMatchObject({
       error: {
         code: JsonRpcErrorCode.ValidationError,
@@ -998,7 +998,7 @@ describe('water_find_sites on the OGC collections', () => {
       },
     });
     const rendered = text(result.content);
-    expect(rendered).toContain('hasDataTypeCd "qw" has no source');
+    expect(rendered).toContain('hasDataTypeCd "sv" has no source');
     expect(rendered).toContain('"iv" (aliases "uv", "rt"), "dv", "gw", "pk"');
     expect(rendered).not.toContain('water_find_sites');
     expect(water.requests).toHaveLength(0);

@@ -1,13 +1,11 @@
 /**
- * @fileoverview One-page OGC site-series discovery with filter-bound cursors and one deadline for
- * the call: the site resolves to its monitoring location (any agency), then one page of its series
- * metadata is read — `time-series-metadata` (daily, instantaneous, and annual-peak series, and
- * other computations), then `field-measurements-metadata` (field-measurement series), one list
- * paged across both.
+ * @fileoverview Page through OGC series metadata and sample inventory for one monitoring location
+ * with filter-bound cursors and one deadline for the call.
  * @module services/waterdata/site-data-catalog
  */
 import { type Context, z } from '@cyanheads/mcp-ts-core';
 import {
+  JsonRpcErrorCode,
   McpError,
   notFound,
   serviceUnavailable,
@@ -17,6 +15,7 @@ import {
 import { SERIES_TYPES, type SeriesType } from '@/services/waterdata/types.js';
 import { PEAK_COMPUTATION } from './observation-series.js';
 import type { RequestDeadline } from './request-deadline.js';
+import { type SampleSummary, sampleCatalog } from './sample-catalog.js';
 import { type ResolvedSite, resolveSites } from './site-resolver.js';
 import {
   fetchOgcPage,
@@ -70,9 +69,9 @@ const CursorSchema = z
     version: z.literal(2),
     site: z.string(),
     parameterCd: z.string().nullable(),
-    seriesType: z.enum(SERIES_TYPES).nullable(),
+    seriesType: z.enum([...SERIES_TYPES, 'sample']).nullable(),
     limit: z.number().int(),
-    collection: z.enum(['time-series', 'field']),
+    collection: z.enum(['time-series', 'field', 'sample']),
     offset: OffsetSchema,
   })
   .strict();
@@ -80,9 +79,11 @@ const CursorSchema = z
 /** A single catalog request; a cursor is usable only with the same filters and page size. */
 export interface SiteCatalogParams {
   cursor?: string | undefined;
+  /** The public catalog includes discrete samples. Series recovery reads only OGC data. */
+  includeSamples?: boolean;
   limit: number;
   parameterCd?: string | undefined;
-  seriesType?: SeriesType | undefined;
+  seriesType?: SeriesType | 'sample' | undefined;
   site: string;
 }
 
@@ -112,22 +113,23 @@ export interface SiteCatalogSeries {
 }
 
 /** Where a page starts: a collection and the offset into it. */
-interface Position {
-  collection: CatalogCollection;
-  offset: number;
-}
+type Position = Pick<z.infer<typeof CursorSchema>, 'collection' | 'offset'>;
 
 /** The collections a `seriesType` filter reads, in paging order. */
-function collectionsFor(
-  seriesType: SeriesType | undefined,
-): readonly [CatalogCollection, ...CatalogCollection[]] {
-  if (seriesType === undefined) return ['time-series', 'field'];
-  return seriesType === 'field' ? ['field'] : ['time-series'];
+function collectionsFor({
+  seriesType,
+  includeSamples,
+}: SiteCatalogParams): Position['collection'][] {
+  if (seriesType === 'sample' || seriesType === 'field') return [seriesType];
+  if (seriesType) return ['time-series'];
+  return includeSamples ? ['time-series', 'field', 'sample'] : ['time-series', 'field'];
 }
 
 /** One page; no total or observation count is inferred from metadata. */
 export interface SiteDataCatalog {
   nextCursor: string | null;
+  sampleNotice?: string;
+  samples?: z.infer<typeof SampleSummary>[];
   series: SiteCatalogSeries[];
   siteName: string | null;
   siteNumber: string;
@@ -154,8 +156,7 @@ function cursorPosition(params: SiteCatalogParams): Position | undefined {
     const { collection, offset, ...filters } = cursor;
     if (JSON.stringify(filters) !== JSON.stringify(binding(params)))
       throw new Error('filter mismatch');
-    if (!collectionsFor(params.seriesType).includes(collection))
-      throw new Error('collection mismatch');
+    if (!collectionsFor(params).includes(collection)) throw new Error('collection mismatch');
     return { collection, offset };
   } catch {
     throw validationError(
@@ -223,7 +224,7 @@ function fieldRow({ id, properties: p }: z.infer<typeof FieldSeriesSchema>): Sit
 }
 
 /** The `time-series-metadata` filters a `seriesType` other than `field` adds. */
-function timeSeriesFilters(seriesType: SeriesType | undefined): [string, string][] {
+function timeSeriesFilters(seriesType: SiteCatalogParams['seriesType']): [string, string][] {
   switch (seriesType) {
     case 'daily':
       return [['computation_period_identifier', 'Daily']];
@@ -251,9 +252,9 @@ function timeSeriesFilters(seriesType: SeriesType | undefined): [string, string]
 async function readPage(
   params: SiteCatalogParams,
   site: ResolvedSite,
-  { collection, offset }: Position,
+  collection: CatalogCollection,
+  offset: number,
   limit: number,
-  fromCursor: boolean,
   request: WaterDataRequest,
 ): Promise<{ hasNext: boolean; rows: SiteCatalogSeries[] }> {
   const query = new URLSearchParams({
@@ -275,10 +276,7 @@ async function readPage(
     return { hasNext: page.nextUrl !== null, rows: page.features.map(timeSeriesRow) };
   } catch (error) {
     const cursorRejected =
-      fromCursor &&
-      offset > 0 &&
-      error instanceof McpError &&
-      error.data?.reason === 'invalid_request';
+      offset > 0 && error instanceof McpError && error.data?.reason === 'invalid_request';
     if (cursorRejected)
       throw validationError(
         'USGS rejected the continuation cursor. Restart the catalog without cursor.',
@@ -293,7 +291,8 @@ async function readPage(
  * Resolve the site and read one page of its series metadata within one deadline (45 seconds unless
  * the caller passes its own), retries and body parsing included. The pages run through `time-series-metadata`, then
  * `field-measurements-metadata` (a `seriesType` filter reads only the one that holds it): a page
- * that ends the first collection with room left fills from the second, one more request.
+ * that ends the first collection with room left fills from the second. Public pages continue into
+ * sample inventory, while internal series recovery only reads OGC metadata.
  *
  * @throws {McpError} `not_found` (no location has the number), `invalid_cursor`, `upstream_timeout`,
  * `upstream_error`; a rate limit (`RateLimited`), a rejected `USGS_API_KEY`
@@ -305,47 +304,65 @@ export async function getSiteDataCatalog(
   deadline?: RequestDeadline,
 ): Promise<SiteDataCatalog> {
   const resumed = cursorPosition(params);
-  const collections = collectionsFor(params.seriesType);
-  const start: Position = resumed ?? { collection: collections[0], offset: 0 };
+  const collections = collectionsFor(params);
+  const first = resumed ? collections.indexOf(resumed.collection) : 0;
   const request = startRequest(ctx, 'getSiteDataCatalog', deadline);
   try {
     const site = (await resolveSites([params.site], request)).get(params.site);
     if (!site) throw notFound(`USGS site ${params.site} was not found.`, { reason: 'not_found' });
-    const page = await readPage(params, site, start, params.limit, resumed !== undefined, request);
-    const series = page.rows;
-    /** Offset paging keeps position stable when upstream switches continuation styles. */
-    let next: Position | null = page.hasNext
-      ? { collection: start.collection, offset: start.offset + series.length }
-      : null;
-    const following = collections[collections.indexOf(start.collection) + 1];
-    if (!page.hasNext && following) {
-      const room = params.limit - series.length;
-      next = { collection: following, offset: 0 };
-      if (room > 0) {
-        /**
-         * The fill only saves the caller a request: the page already ends the first collection, so a
-         * failed fill ends the page there and its cursor starts the second collection, whose own
-         * page reports the failure if it persists. Failing the call would drop the rows it read.
-         */
-        try {
-          const fill = await readPage(params, site, next, room, false, request);
-          series.push(...fill.rows);
-          next = fill.hasNext ? { collection: following, offset: fill.rows.length } : null;
-        } catch (error) {
-          if (ctx.signal?.aborted) throw error;
-          ctx.log.warning('Field-series fill failed; the page ends at the time series', {
-            site: params.site,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-    }
-    return {
+    const result: SiteDataCatalog = {
       siteNumber: params.site,
       siteName: site.siteName,
-      series,
-      nextCursor: next ? encodeCursor(params, next) : null,
+      series: [],
+      nextCursor: null,
     };
+    for (const collection of collections.slice(first)) {
+      const offset = resumed?.collection === collection ? resumed.offset : 0;
+      const room = params.limit - result.series.length;
+      if (room <= 0) {
+        result.nextCursor = encodeCursor(params, { collection, offset });
+        break;
+      }
+      if (collection === 'sample') {
+        try {
+          const rows = await sampleCatalog(site, params.parameterCd, request);
+          const end = offset + room;
+          result.samples = rows.slice(offset, end);
+          if (end < rows.length)
+            result.nextCursor = encodeCursor(params, { collection, offset: end });
+        } catch (error) {
+          // A rejected optional Samples lookup cannot invalidate OGC rows already read.
+          if (ctx.signal?.aborted || !result.series.length) throw error;
+          const rateLimited =
+            error instanceof McpError && error.code === JsonRpcErrorCode.RateLimited;
+          if (!rateLimited && !classifyWaterDataFailure(error)) throw error;
+          result.sampleNotice =
+            'Sample inventory unavailable on this page. Follow nextCursor to retry the sample lookup.';
+          result.nextCursor = encodeCursor(params, { collection, offset });
+        }
+        break;
+      }
+      let page: Awaited<ReturnType<typeof readPage>>;
+      try {
+        page = await readPage(params, site, collection, offset, room, request);
+      } catch (error) {
+        // A failed field fill preserves the first collection. The next call reads field directly.
+        if (ctx.signal?.aborted || collection === collections[first]) throw error;
+        ctx.log.warning('Field-series fill failed; the page ends at the time series', {
+          site: params.site,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        result.nextCursor = encodeCursor(params, { collection, offset });
+        break;
+      }
+      result.series.push(...page.rows);
+      if (page.hasNext) {
+        // Offset paging keeps position stable when upstream switches continuation styles.
+        result.nextCursor = encodeCursor(params, { collection, offset: offset + page.rows.length });
+        break;
+      }
+    }
+    return result;
   } catch (error) {
     if (ctx.signal?.aborted) throw error;
     if (

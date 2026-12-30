@@ -13,12 +13,13 @@ import {
   SiteNumberSchema,
   siteNumberNotice,
 } from '@/services/waterdata/input-schemas.js';
+import { SampleSummary } from '@/services/waterdata/sample-catalog.js';
 import { getSiteDataCatalog } from '@/services/waterdata/site-data-catalog.js';
 
 /** Escape Markdown syntax without changing values; entities preserve embedded line breaks. */
-function scalar(value: string | boolean | null): string {
+function scalar(value: string | boolean | number | null): string {
   if (value === null) return '`null`';
-  if (typeof value === 'boolean') return String(value);
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
   if (value === '') return '`""`';
   let text = escapeHtml(value).replaceAll('\\', '\\\\');
   for (const punctuation of ['`', '*', '_', '[', ']'])
@@ -30,7 +31,7 @@ function scalar(value: string | boolean | null): string {
 /** Per-site series metadata for planning a subsequent water_get_series call. */
 export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
   description:
-    'Discover a USGS site’s parameters, sensors, statistics, and UTC record bounds before calling water_get_series. Find site numbers with water_find_sites. Each row is a distinct series; metadata bounds may contain gaps and lag observations. For water_get_series, take YYYY-MM-DD from beginDate/endDate, pass the row’s seriesType, pass statCd only for daily rows, and pass a row’s timeSeriesId as methodId to request that exact series (water_get_readings and water_get_series report the same ID as methodId). Field-measurement series (hand-measured values, such as the levels of a well with no continuous sensor) list as seriesType "field" and annual-peak series as "peak". Rows with null seriesType are other computations, such as a water-year mean or maximum, and cannot be requested with water_get_series. Follow nextCursor with the same filters and limit until null.',
+    'Discover a USGS site’s parameters, sensors, statistics, and UTC record bounds before calling water_get_series. Find site numbers with water_find_sites. Each row is a distinct series; metadata bounds may contain gaps and lag observations. For water_get_series, take YYYY-MM-DD from beginDate/endDate, pass the row’s seriesType, pass statCd only for daily rows, and pass a row’s timeSeriesId as methodId to request that exact series (water_get_readings and water_get_series report the same ID as methodId). Field-measurement series (hand-measured values, such as the levels of a well with no continuous sensor) list as seriesType "field" and annual-peak series as "peak". Rows with null seriesType are other computations, such as a water-year mean or maximum, and cannot be requested with water_get_series. Sample inventories follow OGC series in samples. Use seriesType "sample" to read them directly, then pass characteristicGroup or parameterCd to water_get_samples. Follow nextCursor with the same filters and limit until null.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     site: SiteNumberSchema,
@@ -40,10 +41,10 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
     seriesType: z
       .preprocess(
         (value) => (value === '' ? undefined : value),
-        z.enum(['daily', 'instantaneous', 'field', 'peak']).optional(),
+        z.enum(['daily', 'instantaneous', 'field', 'peak', 'sample']).optional(),
       )
       .describe(
-        'Limit to one series type: daily (computation period Daily), instantaneous (computation period Points), field-measurement series, or annual-peak series (computation Max At Event Time) under any period but Points. Omit to include every series.',
+        'Limit to one series type: daily (computation period Daily), instantaneous (computation period Points), field-measurement series, or annual-peak series (computation Max At Event Time) under any period but Points. Use sample for discrete results grouped by characteristic. Omit to include all series and samples.',
       ),
     limit: z
       .number()
@@ -142,6 +143,16 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
       .describe(
         'One metadata page; distinct sensors/statistics remain separate. Empty when a known site has no matching rows.',
       ),
+    samples: z
+      .array(SampleSummary)
+      .optional()
+      .describe(
+        'Sample summaries on this page. Continue after the OGC series or select seriesType "sample".',
+      ),
+    sampleNotice: z
+      .string()
+      .optional()
+      .describe('Why sample discovery could not finish and how to retry.'),
     nextCursor: z
       .string()
       .nullable()
@@ -174,7 +185,7 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
     {
       reason: 'upstream_error',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'The OGC API failed or returned malformed location or metadata.',
+      when: 'USGS failed or returned malformed location, series or sample data.',
       recovery:
         'A server error usually clears: retry after a short backoff. An error marked not retryable means the upstream sent a response this server cannot read, and the same request will fail again.',
       retryable: true,
@@ -184,7 +195,10 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
   handler(input, ctx) {
     const notice = siteNumberNotice([input.site]);
     if (notice) ctx.enrich.notice(notice);
-    return getSiteDataCatalog({ ...input, site: canonicalSiteNumber(input.site) }, ctx);
+    return getSiteDataCatalog(
+      { ...input, site: canonicalSiteNumber(input.site), includeSamples: true },
+      ctx,
+    );
   },
   format(result) {
     const lines = [
@@ -196,6 +210,13 @@ export const waterGetSiteDataCatalog = tool('water_get_site_data_catalog', {
       for (const [key, value] of Object.entries(row)) lines.push(`- **${key}:** ${scalar(value)}`);
     }
     if (result.series.length === 0) lines.push('', '**series:** []');
+    if (result.samples?.length === 0) lines.push('', '**samples:** []');
+    for (const [index, sample] of result.samples?.entries() ?? []) {
+      lines.push('', `### Sample ${index + 1}`);
+      for (const [key, value] of Object.entries(sample))
+        lines.push(`- **${key}:** ${scalar(value)}`);
+    }
+    if (result.sampleNotice) lines.push('', `**sampleNotice:** ${scalar(result.sampleNotice)}`);
     lines.push('', `**nextCursor:** ${scalar(result.nextCursor)}`);
     return [{ type: 'text', text: lines.join('\n\n') }];
   },

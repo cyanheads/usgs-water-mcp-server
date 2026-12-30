@@ -681,6 +681,20 @@ describe('waterFindSites', () => {
   });
 
   describe('names this server gives the filters elsewhere (#76)', () => {
+    it('combines a case-style alias, padding and blank optional fields without losing the filter', async () => {
+      mockFindSites.mockResolvedValue(MOCK_SITES);
+      const args: Record<string, string> = {
+        huc_cd: ' 17110013 ',
+        siteOutput: ' BASIC ',
+        canvas_id: '',
+        stateCd: '',
+      };
+      const result = await runToolContract(waterFindSites, args);
+      expect(result.isError).toBeFalsy();
+      expect(mockFindSites.mock.calls[0]?.[0]).toEqual({ huc: '17110013', siteOutput: 'basic' });
+      expect(result.structuredContent).toMatchObject({ filters: { huc: '17110013' } });
+      expect(allText(result.content)).toContain('17110013');
+    });
     it.each([
       ['state', 'WA', 'stateCd'],
       ['county', '53033', 'countyCd'],
@@ -1352,7 +1366,7 @@ describe('waterFindSites', () => {
     const rendered = (result: Awaited<ReturnType<typeof runToolContract>>) =>
       result.content.map((b) => ('text' in b ? b.text : '')).join('\n');
 
-    it('renders each site’s lastObservedAt on both surfaces, a null one as none recorded', async () => {
+    it('renders each site’s lastObservedAt on both surfaces, a null one as unknown', async () => {
       mockFindSites.mockResolvedValue([
         MOCK_SITES[0]!,
         { ...makeSites(2)[1]!, siteNumber: '12122500', siteName: 'CEDAR RIVER AT RENTON, WA' },
@@ -1368,7 +1382,7 @@ describe('waterFindSites', () => {
       expect(blocks[0]).toContain('(01646500)');
       expect(blocks[0]).toContain('**Last observed:** 2026-11-11T07:50:00.000Z');
       expect(blocks[1]).toContain('(12122500)');
-      expect(blocks[1]).toContain('**Last observed:** none recorded');
+      expect(blocks[1]).toContain('**Last observed:** unknown');
       expect(rendered(result)).not.toContain('no matching series');
     });
 
@@ -1466,10 +1480,10 @@ describe('waterFindSites', () => {
       expect(hasDataTypeCd).not.toMatch(/real-time/i);
     });
 
-    it('says which series parameterCd searches, and that discrete water-quality samples are not among them', () => {
+    it('says which series parameterCd searches by default and how to select discrete samples', () => {
       const parameterCd = waterFindSites.input.shape.parameterCd.description ?? '';
       expect(parameterCd).toContain(
-        'Matched against the series hasDataTypeCd selects (continuous, daily, and field-measurement series when it is omitted), never discrete water-quality samples',
+        'Matched against the series hasDataTypeCd selects (continuous, daily, and field-measurement series when it is omitted). Set hasDataTypeCd="qw" to search discrete water-quality samples',
       );
     });
   });
@@ -1551,12 +1565,16 @@ describe('waterFindSites', () => {
     });
 
     it('preserves comma-separated multi-value parameterCd', () => {
-      // NWIS accepts a parameterCd list on the site service — a single-value pattern here would
-      // regress the multi-code filtering this tool documents.
+      // Whitespace between codes is optional. Whitespace inside a code changes its meaning.
       expect(() => waterFindSites.input.parse({ parameterCd: '00060' })).not.toThrow();
       expect(() => waterFindSites.input.parse({ parameterCd: '00060,00065' })).not.toThrow();
       expect(() => waterFindSites.input.parse({ parameterCd: '0006' })).toThrow();
-      expect(() => waterFindSites.input.parse({ parameterCd: '00060, 00065' })).toThrow();
+      expect(waterFindSites.input.parse({ parameterCd: '00060, 00065' }).parameterCd).toBe(
+        '00060,00065',
+      );
+      for (const parameterCd of ['000 60', '00060, ', ' ,00065', '00060, ,00065']) {
+        expect(() => waterFindSites.input.parse({ parameterCd })).toThrow();
+      }
     });
   });
 });

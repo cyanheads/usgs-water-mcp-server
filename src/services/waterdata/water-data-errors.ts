@@ -15,13 +15,14 @@ import {
   validationError,
 } from '@cyanheads/mcp-ts-core/errors';
 
-/** The two hosts behind `api.waterdata.usgs.gov`, each with its own anonymous rate limit. */
-export type WaterDataHost = 'ogc' | 'statistics';
+/** Independent cooldown gates for the APIs behind `api.waterdata.usgs.gov`. */
+export type WaterDataHost = 'ogc' | 'statistics' | 'samples';
 
 /** Name used in every message this module writes. */
 export const SERVICE_NAME: Record<WaterDataHost, string> = {
   ogc: 'USGS Water Data OGC API',
   statistics: 'USGS Water Data Statistics API',
+  samples: 'USGS Samples Data API',
 };
 
 /** A failure mapped onto the reason vocabulary every network-calling tool declares. */
@@ -129,14 +130,6 @@ function readUpstreamReason(body: unknown): UpstreamReason {
   return { message: detail };
 }
 
-/** Whole seconds from a `Retry-After` value; an HTTP-date is passed through as written. */
-function readRetryAfter(value: unknown): number | string | undefined {
-  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Math.ceil(value);
-  if (typeof value !== 'string' || value.trim() === '') return undefined;
-  const seconds = Number(value.trim());
-  return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds) : value.trim();
-}
-
 /** The status a `fetchWithTimeout` failure carries, when it reached an HTTP response. */
 function responseStatus(error: McpError): number | undefined {
   const status = error.data?.status;
@@ -157,7 +150,7 @@ function rateLimitError(
   upstream: UpstreamReason,
   keyConfigured: boolean,
 ): McpError {
-  const retryAfter = readRetryAfter(error.data?.retryAfter);
+  const retryAfter = error.data?.retryAfter;
   const headers = error.data?.headers as Record<string, unknown> | undefined;
   const limit = Number(headers?.['x-ratelimit-limit']);
   const limitText = Number.isInteger(limit)

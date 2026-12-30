@@ -199,6 +199,16 @@ function offsetText(minutes: number): string {
   return `${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
 }
 
+/** Samples stamp the actual observed zone (even EST in summer), independent of the site's DST rules. */
+export function sampleZoneOffset(zone: string): string | null {
+  const standard = ZONES.get(zone)?.standardMinutes;
+  if (standard !== undefined) return offsetText(standard);
+  const daylight = zone.endsWith('DT')
+    ? ZONES.get(`${zone.slice(0, -2)}ST`)?.daylightMinutes
+    : undefined;
+  return daylight === undefined ? null : offsetText(daylight);
+}
+
 /**
  * Render a UTC instant (`2026-11-11T07:50:00+00:00`, any form `Date.parse` reads) as the site's
  * local time with milliseconds and offset: `2026-11-11T02:50:00.000-05:00`. A site without a known

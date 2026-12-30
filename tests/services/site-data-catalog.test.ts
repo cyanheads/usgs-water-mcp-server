@@ -94,6 +94,17 @@ beforeEach(async () => {
   await loadTool();
   water = createWaterDataFake();
   water.install();
+  // Existing OGC cases end on a site with no sample matches.
+  water.route(
+    {
+      match: (req) => new URL(req.url).pathname.startsWith('/samples-data/summary/'),
+      respond: () => new Response(waterDataFixture('sample-summary.csv').split('\n')[0]),
+    },
+    {
+      match: (req) => new URL(req.url).pathname === '/samples-data/results/narrow',
+      respond: () => new Response(waterDataFixture('sample-pfos.csv').split('\n')[0]),
+    },
+  );
 });
 
 afterEach(() => {
@@ -265,6 +276,7 @@ describe('site-series catalog', () => {
       '/ogcapi/v1/collections/monitoring-locations/items',
       METADATA_PATH,
       FIELD_METADATA_PATH,
+      '/samples-data/summary/MO005-364643089212301',
     ]);
     expect(water.requests[0]?.url.searchParams.get('monitoring_location_number')).toBe(
       '364643089212301',
