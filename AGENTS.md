@@ -2,9 +2,9 @@
 
 **Server:** usgs-water-mcp-server
 **Version:** 0.8.1
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -79,14 +79,23 @@ export const waterFindSites = tool('water_find_sites', {
 
 ```ts
 import { spillover } from '@cyanheads/mcp-ts-core/canvas';
+import { acquireCanvas } from '@/services/canvas/acquire-canvas.js';
 import { getCanvas } from '@/services/canvas/canvas-accessor.js';
 
-// In handler — large result sets spill to DuckDB canvas:
+// Resolve an existing id before fetching. Open a fresh canvas only on overflow.
 const canvas = getCanvas();
+const existing = canvas && input.canvas_id ? await acquireCanvas(canvas, input.canvas_id, ctx) : undefined;
+const rows = await loadRows(input, ctx);
 if (canvas && rows.length > SPILLOVER_THRESHOLD) {
-  const instance = await canvas.acquire(input.canvas_id, ctx);
-  const spillResult = await spillover({ canvas: instance, source: rows, tableName, previewChars, signal: ctx.signal });
-  return { ...baseResult, canvas_id: instance.canvasId, table_name: spillResult.handle.tableName, truncated: true };
+  const result = await spillover({
+    canvas: existing ?? (() => canvas.acquire(undefined, ctx, { signal: ctx.signal })),
+    source: rows, tableName, previewChars, signal: ctx.signal,
+  });
+  return {
+    ...baseResult,
+    truncated: result.spilled || result.truncated === true,
+    ...(result.spilled && { canvas_id: result.canvas.canvasId, table_name: result.handle.tableName }),
+  };
 }
 ```
 
@@ -143,7 +152,7 @@ export function getServerConfig() {
 
 ### Session posture
 
-`createApp({ sessionMode: 'stateless' })` in `src/index.ts` declares the HTTP posture in code rather than leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value. Stateless is correct here because no handler calls `ctx.requestInput` — every tool answers from the USGS response alone. A tool that later asks the caller for input mid-handler needs `{ default: 'stateful', require: 'stateful' }`, so a stateless deployment fails at startup instead of serving a mode the caller can never answer in. Keep `.env.example`, the `Dockerfile`, and the README env table in step with whatever is declared here.
+`createApp({ sessionMode: 'stateless' })` in `src/index.ts` declares the HTTP posture in code rather than leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value. Stateless is correct here because no handler calls `ctx.requestInput`. A tool that later asks the caller for input mid-handler needs `{ default: 'stateful', require: 'stateful' }`, so a stateless deployment fails at startup instead of serving a mode the caller can never answer in. Keep `.env.example`, the `Dockerfile`, and the README env table in step with whatever is declared here.
 
 ---
 
@@ -193,7 +202,12 @@ src/
       acquire-canvas.ts                 # acquireCanvas() — caller-supplied canvas_id → canvas, canvas_not_found via ctx.fail
       canvas-accessor.ts               # setCanvas() / getCanvas() accessors for DataCanvas
       canvas-table-name.ts              # Deterministic canvas table names derived from the query
+    flood/
+      flood-request.ts                 # Keyless flood data reads and per-origin cooldown
+      nws-flood.ts                     # Observed NWS category, thresholds and forecast high
+      flood-frequency.ts               # GageStats peak-flow estimates by station and study
     waterdata/
+      await-shared.ts                   # Each caller can stop waiting without cancelling the shared load
       cql2-text.ts                      # CQL2-text literals for OGC filter queries
       curated-parameters.ts             # Curated well-known parameter codes (shared by the tool and the resource) and the depth-below-surface code set
       day-statistics.ts                 # Day-of-year percentiles and period of record for many sites from the Statistics API, chunked under its URL limit; daily-mean series pairing by time-series ID
@@ -203,24 +217,29 @@ src/
       observations.ts                   # getReadings/getSeries — continuous, daily, field-measurement, peak, and time-series-metadata reads; 366-day instantaneous chunks
       parameter-catalog.ts              # USGS parameter-code catalog reader (OGC API, 24h cache, single-flight) + search
       request-deadline.ts               # One 45-second budget per tool call, shared by every request and retry
+      sample-catalog.ts                 # Sample inventory by characteristic or parameter code
+      sample-csv.ts                     # Samples CSV parsing and reported time zones
+      sample-discovery.ts               # Sites with sample results and dated activity filters
+      sample-results.ts                 # Discrete results, analytical methods, limits and detection conditions
       site-batch.ts                     # Site-list rule for the multi-site tools: accept up to 500, read the first 100 distinct, return the rest as deferred sites
       site-data-catalog.ts              # OGC monitoring-location, time-series, and field-measurement series metadata; filter-bound cursors, shared 45s deadline
-      site-discovery.ts                 # monitoring-locations plus latest-* and peaks collections: site search, lastObservedAt, observedWithin
+      site-discovery.ts                 # Geographic search, series and sample filters, lastObservedAt and observedWithin
       site-local-time.ts                # Site-local timestamps and day windows from the time-zone-codes table
       site-resolver.ts                  # Bare site number → agency-prefixed monitoring location (any agency), TTL-cached
       state-fips-codes.ts               # State and territory postal code ↔ FIPS state code
       statistic-codes.ts                # statistic-codes collection reader (24h cache): statName for daily series
       types.ts                          # Domain types (NwisSite, NwisTimeSeries, NwisValueRecord, PercentileClass, etc.)
-      water-data-client.ts              # Request core for the OGC collections and the Statistics API: key header, retries, paging, 429 cooldown, fail-fast request scope
+      water-data-client.ts              # Request core for OGC, Samples and Statistics: key header, retries, paging, 429 cooldown, fail-fast request scope
       water-data-errors.ts              # Upstream error bodies → typed errors; classifyWaterDataFailure()
   mcp-server/
     tools/definitions/
       water-list-parameters.tool.ts     # Curated parameter codes (no network), or a full-catalog query
-      water-find-sites.tool.ts          # Site discovery via OGC monitoring-locations; lastObservedAt and observedWithin from the latest-* collections
+      water-find-sites.tool.ts          # Monitoring sites, including discrete samples with hasDataTypeCd qw
       water-get-readings.tool.ts        # Latest instantaneous values; up to 500 sites accepted, the first 100 distinct read
       water-get-series.tool.ts          # Historical daily, instantaneous, field-measurement, or peak time series with DataCanvas spillover
-      water-get-site-data-catalog.tool.ts # Site parameters, sensors, statistics, field and peak series, and UTC record bounds
-      water-get-conditions.tool.ts      # Current readings + percentile classification; up to 500 sites accepted, the first 100 distinct ranked
+      water-get-samples.tool.ts         # Water-quality results by code or characteristic group
+      water-get-site-data-catalog.tool.ts # Site parameters, sensors, statistics, OGC bounds and sample inventory
+      water-get-conditions.tool.ts      # Current readings, percentile rankings and flood context for up to 100 distinct sites
       water-dataframe-describe.tool.ts  # List tables on a DataCanvas
       water-dataframe-query.tool.ts     # SQL SELECT against DataCanvas tables
       water-dataframe-drop.tool.ts      # Drop one DataCanvas table — disabledTool() unless WATER_DATAFRAME_DROP_ENABLED=true
@@ -257,7 +276,7 @@ Development skills are modular instructions. Read them directly when a task matc
 
 A published skill in root `skills/` reaches plugin installs and the `.mcpb` bundle as-is, ships in the npm package and the Docker image, and reaches MCP clients when the server opts in with `createApp({ skills: 'skills' })`. `lint:packaging` validates the tree.
 
-This server publishes `skills/usgs-water-guide/SKILL.md` and opts in, so MCP clients also read it as `skill://usgs-water-guide/SKILL.md`. It carries the gates tool descriptions and `instructions` can't: telling live gages from discontinued ones (`lastObservedAt` and `observedWithin` on `water_find_sites`, the catalog's `endDate`), the two-hour window of `water_get_conditions`, depth-to-water (72019) rankings read as water levels, choosing a site's parameter code, time zones and data lag, hand-measured well levels (`seriesType: "field"`), and SQL over a staged series (`time_utc` cast to TIMESTAMPTZ). When a tool's behavior changes, re-check the skill's claims against it; `field-test` verifies every gate and identifier claim live before a release.
+This server publishes `skills/usgs-water-guide/SKILL.md` and opts in, so MCP clients also read it as `skill://usgs-water-guide/SKILL.md`. It carries the gates tool descriptions and `instructions` can't: telling live gages from discontinued ones (`lastObservedAt` and `observedWithin` on `water_find_sites`, the catalog's `endDate`), the two-hour window of `water_get_conditions`, depth-to-water (72019) rankings read as water levels, choosing a site's parameter code, time zones and data lag, NWS status and GageStats studies, sample selection and non-detects, hand-measured well levels (`seriesType: "field"`), and SQL over a staged series (`time_utc` cast to TIMESTAMPTZ). When a tool's behavior changes, re-check the skill's claims against it; `field-test` verifies every gate and identifier claim live before a release.
 
 **Agent skill directory:** Copy `framework-skills/` into the directory your agent discovers (Claude Code: `.claude/skills/`, others: equivalent). Skills then load as context without referencing `framework-skills/` paths. After framework updates, run the `maintenance` skill — Phase B re-syncs the agent directory.
 
@@ -319,7 +338,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |

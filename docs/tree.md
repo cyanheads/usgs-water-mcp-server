@@ -1,6 +1,6 @@
 # usgs-water-mcp-server - Directory Structure
 
-Generated on: 2026-12-23 19:57:19
+Generated on: 2026-12-30 06:53:21
 
 ```text
 usgs-water-mcp-server/
@@ -140,7 +140,6 @@ usgs-water-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -166,6 +165,7 @@ usgs-water-mcp-server/
 │   │           ├── water-find-sites.tool.ts
 │   │           ├── water-get-conditions.tool.ts
 │   │           ├── water-get-readings.tool.ts
+│   │           ├── water-get-samples.tool.ts
 │   │           ├── water-get-series.tool.ts
 │   │           ├── water-get-site-data-catalog.tool.ts
 │   │           └── water-list-parameters.tool.ts
@@ -174,7 +174,12 @@ usgs-water-mcp-server/
 │   │   │   ├── acquire-canvas.ts
 │   │   │   ├── canvas-accessor.ts
 │   │   │   └── canvas-table-name.ts
+│   │   ├── flood/
+│   │   │   ├── flood-frequency.ts
+│   │   │   ├── flood-request.ts
+│   │   │   └── nws-flood.ts
 │   │   └── waterdata/
+│   │       ├── await-shared.ts
 │   │       ├── cql2-text.ts
 │   │       ├── curated-parameters.ts
 │   │       ├── day-statistics.ts
@@ -184,6 +189,10 @@ usgs-water-mcp-server/
 │   │       ├── observations.ts
 │   │       ├── parameter-catalog.ts
 │   │       ├── request-deadline.ts
+│   │       ├── sample-catalog.ts
+│   │       ├── sample-csv.ts
+│   │       ├── sample-discovery.ts
+│   │       ├── sample-results.ts
 │   │       ├── site-batch.ts
 │   │       ├── site-data-catalog.ts
 │   │       ├── site-discovery.ts
@@ -243,6 +252,11 @@ usgs-water-mcp-server/
 │   │       ├── parameter-codes-page-2.json
 │   │       ├── peaks-01646500-00060-wy2025.json
 │   │       ├── peaks-month-null.json
+│   │       ├── sample-agency.csv
+│   │       ├── sample-lead.csv
+│   │       ├── sample-nitrate.csv
+│   │       ├── sample-pfos.csv
+│   │       ├── sample-summary.csv
 │   │       ├── site-detail-01646500.json
 │   │       ├── site-detail-364643089212301.json
 │   │       ├── site-ogc-sparse.json
@@ -323,6 +337,7 @@ usgs-water-mcp-server/
 │   │   ├── observation-series.test.ts
 │   │   ├── observations.test.ts
 │   │   ├── parameter-catalog.test.ts
+│   │   ├── samples.test.ts
 │   │   ├── site-batch.test.ts
 │   │   ├── site-data-catalog.test.ts
 │   │   ├── site-discovery.test.ts
@@ -331,6 +346,7 @@ usgs-water-mcp-server/
 │   │   ├── statistic-codes.test.ts
 │   │   └── water-data-client.test.ts
 │   ├── tools/
+│   │   ├── flood-context.test.ts
 │   │   ├── qualifiers.test.ts
 │   │   ├── water-dataframe-describe.tool.test.ts
 │   │   ├── water-dataframe-drop.gate.test.ts

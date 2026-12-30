@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/usgs-water-mcp-server</h1>
   <p><b>Query real-time and historical water data from ~8,000 USGS stream gages and groundwater wells via MCP. STDIO or Streamable HTTP.</b>
-  <div>9 Tools • 2 Resources</div>
+  <div>10 Tools • 2 Resources</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.8.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/usgs-water-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/usgs-water-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/usgs-water-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.8.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/usgs-water-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/usgs-water-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/usgs-water-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,18 +29,19 @@
 
 ## Overview
 
-Real-time and historical water data from ~8,000 active USGS stream gages and groundwater wells across the US and territories. Find monitoring sites, pull the latest readings or a historical series, and see how today's flow compares with decades of records.
+Real-time and historical water data from ~8,000 active USGS stream gages and groundwater wells across the US and territories. Find monitoring sites, pull the latest readings or a historical series, and see how today's flow compares with decades of records. Check lab results for a specific analyte or compare a flood with published flows at the same gage.
 
 ### Tools
 
 | Tool | Description |
 |:-----|:------------|
 | `water_list_parameters` | List well-known USGS parameter codes with names, units, and domain (no network call), or search the full ~19,700-code USGS catalog by name or description, a page at a time. |
-| `water_find_sites` | Find USGS monitoring sites by bounding box, state, county, or HUC watershed. Filter by site type, parameter availability, and recency; each row reports when the site last reported. Match sets over 500 sites spill to DataCanvas. |
+| `water_find_sites` | Find USGS monitoring sites by bounding box, state, county, or HUC watershed. Filter by site type, parameter availability, and recency; use `qw` for water-quality samples. Match sets over 500 sites spill to DataCanvas. |
 | `water_get_readings` | Get the latest instantaneous values (~15 min real-time) for USGS sites: up to 500 numbers accepted, the first 100 distinct read, the rest returned to resubmit. |
 | `water_get_series` | Get a time series of daily, instantaneous, field-measurement (hand-measured), or annual-peak values for a site over a date range. Large ranges spill to DataCanvas. |
-| `water_get_site_data_catalog` | Discover a site's parameters, sensors, statistics, and full UTC record bounds, including its field-measurement and annual-peak series, with cursor pagination. |
-| `water_get_conditions` | Get current hydrologic conditions at up to 500 USGS sites (the first 100 distinct ranked), each reading ranked against the full period-of-record percentile statistics. |
+| `water_get_samples` | Read water-quality results across sites by parameter code or characteristic group, with non-detects, reporting limits, methods and sample types. |
+| `water_get_site_data_catalog` | Discover a site's parameters, sensors, statistics, and full UTC record bounds, plus field measurements, annual peaks and a lab sample inventory, with cursor pagination. |
+| `water_get_conditions` | Get current hydrologic conditions at up to 500 USGS sites (the first 100 distinct ranked), each reading ranked against the full period-of-record percentile statistics. Includes NWS flood information and published flood-frequency estimates where available. |
 | `water_dataframe_describe` | List tables and columns staged on a DataCanvas by `water_get_series` or `water_find_sites`. |
 | `water_dataframe_query` | Run a read-only SQL SELECT against the time-series and site tables staged by `water_get_series` and `water_find_sites`. |
 | `water_dataframe_drop` | Drop one staged table from a DataCanvas, leaving the canvas and its other tables in place. Opt-in via `WATER_DATAFRAME_DROP_ENABLED`. |
@@ -58,7 +59,7 @@ All resource data is also reachable via tools. Use `water_find_sites` for geogra
 
 | Skill | Description |
 |:---|:---|
-| `usgs-water-guide` | Gates and workflows for agents calling the tools: telling live gages from discontinued ones, reading depth-to-water rankings (a shallower depth ranks higher), finding the parameter code a site reports, time zones and data lag, and SQL over staged series |
+| `usgs-water-guide` | Gates and workflows for agents calling the tools: telling live gages from discontinued ones, reading depth-to-water rankings (a shallower depth ranks higher), finding the parameter code a site reports, interpreting lab results and flood reports, time zones and data lag, and SQL over staged series |
 
 Ships in `skills/` for plugin installs, the npm package, the Docker image, and the `.mcpb` bundle, and is served over MCP as `skill://usgs-water-guide/SKILL.md`.
 
@@ -75,8 +76,9 @@ Ships in `skills/` for plugin installs, the npm package, the Docker image, and t
 
 ### `water_find_sites` <sub>tool</sub>
 
-- Exactly one geographic scope per call — `bbox` (`"west,south,east,north"`), 2-letter `stateCd`, up to 20 comma-separated 5-digit FIPS `countyCd` codes, or a 2- or 8-digit `huc` — narrowed by `siteType` (`ST`, `GW`, `LK`, `SP`, …), `parameterCd`, `hasDataTypeCd` (`iv` with aliases `uv` and `rt`, `dv`, `gw`, `pk`; no other code has a source), and `observedWithin` (an ISO 8601 duration). A `stateCd` beside counties it contains is dropped with a notice. A `bbox` has no area cap. Keep longitudes within ±180° and latitudes within ±90°, with south no greater than north. Clip oversized boxes to these bounds before calling. A missing scope, or any other combination of scopes, fails as `missing_major_filter` / `conflicting_major_filters` before any request
-- Every row carries `lastObservedAt`, the UTC time of the site's newest observation among the series the filters select (null when it has none, or none with a recorded time; a field measurement or peak counts from its recorded time of day, else from 00:00 UTC on its date), read from the latest-value collections without a request per site. `parameterCd` and `hasDataTypeCd` match sites that have ever reported, discontinued ones included, and never discrete water-quality samples; `observedWithin` keeps only sites whose `lastObservedAt` falls inside the window (a site last observed by a field measurement or peak is kept by its date, so its `lastObservedAt` can fall up to a day before the window starts)
+- Exactly one geographic scope per call — `bbox` (`"west,south,east,north"`), 2-letter `stateCd`, up to 20 comma-separated 5-digit FIPS `countyCd` codes, or a 2- or 8-digit `huc` — narrowed by `siteType` (`ST`, `GW`, `LK`, `SP`, …), `parameterCd`, `hasDataTypeCd` (`iv` with aliases `uv` and `rt`, `dv`, `gw`, `pk`, `qw` for samples), and `observedWithin` (an ISO 8601 duration). A `stateCd` beside counties it contains is dropped with a notice. A `bbox` has no area cap. Keep longitudes within ±180° and latitudes within ±90°, with south no greater than north. Clip oversized boxes to these bounds before calling. A missing scope, or any other combination of scopes, fails as `missing_major_filter` / `conflicting_major_filters` before any request
+- Every row carries `lastObservedAt`, the UTC time of the site's newest observation among the series the filters select (null when it has none, or none with a recorded time; a field measurement or peak counts from its recorded time of day, else from 00:00 UTC on its date), read in bulk. A sample-only `qw` search without a time filter returns null for `lastObservedAt` because the location profile omits times. With `observedWithin`, the search checks individual activity times. `parameterCd` and `hasDataTypeCd` match sites that have ever reported, discontinued ones included; `observedWithin` keeps only sites whose `lastObservedAt` falls inside the window (a site last observed by a field measurement or peak is kept by its date, so its `lastObservedAt` can fall up to a day before the window starts)
+- Include `hasDataTypeCd: "qw"` when searching for lab results, for example `{"countyCd":"34021","hasDataTypeCd":"qw","parameterCd":"54117"}` for PFOS in Mercer County, NJ. The default parameter search covers monitoring series.
 - `limit` (1–500, default 25) and `offset` page through the match set, with `truncated` and `upstreamTotal` describing what lies outside the window; `siteOutput: expanded` adds state and county FIPS codes, drainage area, and contributing area
 - With `CANVAS_PROVIDER_TYPE=duckdb`, a match set over 500 sites also stages in full to a canvas (`canvas_id` / `table_name`) for `water_dataframe_query`; `latitude`, `longitude`, `drainage_area`, `altitude`, and `contributing_area` are `DOUBLE` columns, and `last_observed_at` is the UTC ISO 8601 text the inline rows carry
 
@@ -92,21 +94,29 @@ Ships in `skills/` for plugin installs, the npm package, the Docker image, and t
 
 ### `water_get_series` <sub>tool</sub>
 
-- One `site` and `parameterCd` per call over a `startDate`–`endDate` range; `seriesType` is `daily` (one value per day, the default), `instantaneous` (~15 min), `field` (values measured by hand on a site visit, such as a well's groundwater level or a discharge measurement), or `peak` (annual peaks, one per water year). The most recent 500 records return inline, with `totalRecords` and `truncated` reporting the rest
+- One `site` and `parameterCd` per call over a `startDate`–`endDate` range; `seriesType` is `daily` (one value per day, the default), `instantaneous` (~15 min), `field` (values measured by hand on a site visit, such as a well's groundwater level or a discharge measurement), or `peak` (annual peaks, one per water year). Without DataCanvas the most recent 500 records return inline, with `totalRecords` and `truncated` reporting the rest
 - Returns one named series — by default the daily mean when it has measured values and the sensor series with the most records, a tie going to the site's default sensor over a labeled one and then to the series that began first; `statCd` (`00003` mean, `00001` maximum, `00002` minimum; daily only) and `methodId` (a series' time-series ID, 32 hexadecimal characters) select another, and `otherSeries` lists every alternative, empty ones included, with its record count. An instantaneous range of any length is read in full up to today on the site's clock, in 366-day chunks; for a parameter the site lists no series of, only the last 366 days are read, in one request
 - If a different daily statistic has more records than the default and values before its first or after its last, the notice gives both counts, both date spans and the alternative’s `statCd` and `methodId`. Counts include no-data rows. Check the dates for gaps. Selecting either code or method explicitly suppresses this comparison
-- An empty result fails as `no_data_for_range`, and the message says why: no such site, no series of the parameter, only other series types or statistics (each listed with its dates), dates outside the listed range, or a gap inside it
+- An empty result fails as `no_data_for_range`, and the message says why: no such site, no series of the parameter, only other series types or statistics (each listed with its dates), dates outside the listed range, or a gap inside it. A recent instantaneous series can have readings beyond the catalog’s listed end. The recovery names that possibility when the daily values lag.
+- For annual discharge peaks (`seriesType: "peak"`, `parameterCd: "00060"`), `floodFrequency` gives the published annual exceedance flows for the site, grouped by study. The estimates apply to the series as a whole.
 - Field and peak series carry no statistic: `statCd` is null on them, and passing one fails as `stat_cd_for_field_or_peak`. A site can hold one field series per reading type, each with its own `methodId` (a hyphenated UUID), such as staff-gage readings beside the mean gage height of each discharge measurement. A record's `dateTime` is the instant on the site's clock when a time of day was recorded and a bare `YYYY-MM-DD` when not; `unknownDatePart` (`month` or `day`) marks a date USGS filled in to the 1st. Field records add `observingProcedure`, `measurementRated`, and `controlCondition`; peak records add `waterYear` and `peakSince`
-- With `CANVAS_PROVIDER_TYPE=duckdb`, a range over 500 records spills the complete series to a canvas (`canvas_id` / `table_name`); pass a prior `canvas_id` to add the table to an existing canvas. The table's column types are declared, not inferred: `value` is `DOUBLE` (NULL for a no-data record), `date_time` the site-local text, and every table but a daily one ends with `time_utc`, the UTC instant as fixed-width text ending in `Z` (NULL on a field or peak record with no recorded time of day), so a window relative to now is `WHERE CAST(time_utc AS TIMESTAMPTZ) > now() - INTERVAL 6 HOUR`. Field and peak tables carry their extra record fields as columns, and table names mark the series type as `dv`, `iv`, `fm` (field), or `pk` (peak)
+- With `CANVAS_PROVIDER_TYPE=duckdb`, a range over 500 records uses a character-limited preview. When it overflows, the complete series stages on a canvas (`canvas_id` / `table_name`). If the pool is full, the preview returns with `truncated=true` and no table. Pass a prior `canvas_id` to reuse an active canvas. The table's column types are declared, not inferred: `value` is `DOUBLE` (NULL for a no-data record), `date_time` the site-local text, and every table but a daily one ends with `time_utc`, the UTC instant as fixed-width text ending in `Z` (NULL on a field or peak record with no recorded time of day), so a window relative to now is `WHERE CAST(time_utc AS TIMESTAMPTZ) > now() - INTERVAL 6 HOUR`. Field and peak tables carry their extra record fields as columns, and table names mark the series type as `dv`, `iv`, `fm` (field), or `pk` (peak)
 
 ---
 
+### `water_get_samples` <sub>tool</sub>
+
+- Pass `sites` and either `parameterCd` (a list of USGS codes) or one `characteristicGroup`. The optional `startDate` and `endDate` include both activity dates. Use `nextOffset` as `offset` with the same filters to continue. The first 100 distinct sites are read. Resubmit `deferredSites` separately. `unknownSites` lists unresolved numbers and `noResultSites` lists resolved sites with no matching results.
+- For example, `{"sites":["01400640"],"characteristicGroup":"Organics, PFAS","startDate":"2023-02-15","endDate":"2023-02-15"}` returns individual analytes, including PFOS at 9.7 ng/L.
+- A non-detect keeps a null value. The filtered lead result at `05116500` on 2024-01-08 (`01049`) reads `<5.00 ug/L`. A measured value can also have a reporting limit. Check the detection condition, fraction, method, unit and activity type before comparing samples.
+
 ### `water_get_site_data_catalog` <sub>tool</sub>
 
-- One `site`, optional `parameterCd` and `seriesType`, and `limit` (1–1000; default 100). Reuse the same filters and limit with `nextCursor` until it is null. An unknown site fails as `not_found`; a known site with no matching metadata returns `series: []`
-- Each row preserves its OGC `timeSeriesId` (a hyphenated UUID on a field row), parameter name/unit, nullable statistic, sensor description, raw computation fields, and full UTC `beginDate`/`endDate`. `Daily` maps to `daily`; `Points` maps to `instantaneous`, whatever its computation (decumulated precipitation included); a field-measurement series maps to `field` and an annual-peak series (computation `Max At Event Time`) to `peak`; other computations, such as a water-year mean or maximum, have null `seriesType`
+- One `site`, optional `parameterCd` and `seriesType`, and `limit` (1–1000; default 100). Reuse the same filters and limit with `nextCursor` until it is null. An unknown site fails as `not_found`; check both `series` and `samples` before concluding that a site has no matching data
+- Each `series` row preserves its OGC `timeSeriesId` (a hyphenated UUID on a field row), parameter name/unit, nullable statistic, sensor description, raw computation fields, and full UTC `beginDate`/`endDate`. `Daily` maps to `daily`; `Points` maps to `instantaneous`, whatever its computation (decumulated precipitation included); a field-measurement series maps to `field` and an annual-peak series (computation `Max At Event Time`) to `peak`; other computations, such as a water-year mean or maximum, have null `seriesType`
 - `primary` is `true` for a primary series, `false` for a non-primary series and `null` for field rows or unknown status. USGS retains provisional non-primary data for 120 days, so `beginDate` can reflect retention rather than sensor installation
-- A field row also carries `readingType` (`ReferencePrimary` for staff-gage readings, `MeanGageHeight`, `Discharge`), one field series per type; `unit`, `computation`, and `computationPeriod` are null on it, and `readingType` is null on every other row. One cursor-paged list runs across both metadata collections
+- A field row also carries `readingType` (`ReferencePrimary` for staff-gage readings, `MeanGageHeight`, `Discharge`), one field series per type; `unit`, `computation`, and `computationPeriod` are null on it, and `readingType` is null on other OGC rows. One cursor-paged list runs across the monitoring series, field series and sample summaries
+- Use `seriesType: "sample"` to page through lab inventory. The summary provides characteristic names, groups, counts and activity dates. Filter by `parameterCd` for a specific code. Use `water_get_samples` to retrieve the results.
 - For `water_get_series`, take YYYY-MM-DD from the bounds, pass `statCd` only for daily rows, and pass a row's `timeSeriesId` as `methodId` to request that exact series. Bounds may contain gaps and lag observations; null bounds remain unknown
 - Site identity and metadata share a 45-second deadline including retries. Malformed or rejected continuation cursors fail as `invalid_cursor`; restart without cursor
 
@@ -116,6 +126,8 @@ Ships in `skills/` for plugin installs, the npm package, the Docker image, and t
 
 - Up to 500 `sites` and one `parameterCd` (a single `site` works too). The first 100 distinct sites are ranked, in input order; the rest return in `deferredSites` to resubmit. Returns `conditions`, one row per site with a reading in the last two hours, and `missingSites` naming read sites with none; `no_data_for_parameter` fires only when no site read has a reading and none was deferred
 - Each row ranks the current instantaneous reading against the period-of-record daily-mean percentiles for its calendar day as a `percentileClass` — `record-high` (≥p95), `above-normal`, `normal`, `below-normal`, `low`, `record-low` (<p05), or `unknown` for a no-data reading — with `percentileLabel` stating the threshold in plain language and `comparisonBasis` noting that the ranking is approximate, not a flood-stage or drought determination
+- For discharge (`00060`) and gage height (`00065`), `nwsFlood` reports the National Weather Service category and observation time, stage and flow thresholds, and the highest remaining forecast point when available. Compare quantities in like units. The highest forecast point may occur at the end of the forecast window. `nwsFloodStatus` and `forecastStatus` distinguish missing records (`no_record`) from failed lookups (`unavailable`).
+- For discharge, `floodFrequency` lists GageStats estimates by study with annual exceedance probabilities, years of record and published confidence bounds where supplied. An unavailable source (`floodFrequencyStatus: "unavailable"`) leaves the reading and its ranking intact.
 - Depth-below-surface codes (`72019`, `30210`, `99019`, `72276`) rank as water levels: a shallower depth ranks higher, `p95` is the day's shallowest depth and `p05` the deepest, `currentValue` stays the depth as measured, and `percentileLabel` and `comparisonBasis` say so
 - The calendar day is the reading's own site-local date. When percentiles can't be applied, the reading still returns with `historicalContext: null` and a `historicalContextStatus` of `no_record` (no daily-mean percentiles for the day), `no_matching_day` (the reported sensor's series has an approved record but none for that day), `no_matching_method`, or `unavailable` (the note identifies a failed Daily metadata, normals or intervals read, or inconsistent historical records). On a multi-sensor site, `methodId` and `methodMatched` name the sensor read and whether the percentiles came from its own daily-mean series, paired by time-series ID, an exact time tie between sensors going to the site's default sensor
 
@@ -130,7 +142,7 @@ Ships in `skills/` for plugin installs, the npm package, the Docker image, and t
 
 ### `water_dataframe_query` <sub>tool</sub>
 
-- A single read-only `SELECT` against the staged tables; other statements, system-catalog access (`information_schema`, `pg_catalog`, `duckdb_*`), engine-setting functions, dynamic SQL, and file references are rejected. `query()` accepts a single SQL string literal, checked under the same restrictions
+- A single read-only `SELECT` against the staged tables; other statements, system-catalog access (`information_schema`, `pg_catalog`, `duckdb_*`), engine-setting functions, dynamic SQL, and file references are rejected. `query()` accepts a single SQL string literal, checked under the same restrictions. `json_serialize_plan` and `json_execute_serialized_sql` are refused. For `histogram` or `histogram_values`, use a static table identifier or a string such as `'main.t'`. Write a three-part name as an identifier (`memory.main.t`).
 - Returns at most 5,000 rows per query, or the server's `CANVAS_DEFAULT_ROW_LIMIT` when that is lower; `truncated: true` signals more matched — narrow with `WHERE`/`LIMIT`, or run `SELECT COUNT(*)` for the true total
 - Every returned row appears in the text result as in `structuredContent`: cells are escaped (`|`, line breaks as `&#10;` / `&#13;`), lists and structs render as JSON, and a SQL NULL renders as `*null*`, distinct from an empty string
 
@@ -162,7 +174,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 USGS Water-specific:
 
-- Reads the USGS Water Data APIs: the OGC collections at `api.waterdata.usgs.gov/ogcapi/v1` (monitoring locations, latest-value and peak collections, continuous and daily observations, time-series metadata, and the parameter-code and statistic-code tables) and the Statistics API at `/statistics/v0` for percentiles. No API key is required; an optional `USGS_API_KEY` raises the rate limit
+- Reads the USGS Water Data APIs: the OGC collections at `api.waterdata.usgs.gov/ogcapi/v1` (monitoring locations, latest-value and peak collections, continuous and daily observations, time-series metadata, and the parameter-code and statistic-code tables) the Statistics API at `/statistics/v0` for percentiles and the [Samples Data API](https://api.waterdata.usgs.gov/samples-data/docs) for lab results. Flood information comes from [NWS](https://api.water.noaa.gov/nwps/v1/docs/) and [USGS StreamStats](https://streamstats.usgs.gov/ss/). No API key is required; an optional `USGS_API_KEY` raises the rate limit
 - Input formats are checked at the edge against what the APIs accept — site numbers, parameter codes, ISO 8601 periods, HUC, FIPS county, state, and bbox each carry a validated pattern advertised in the tool's JSON Schema
 - Site inputs take 7–15 digits, alone or after a USGS prefix (`USGS-01646500`, `USGS:01646500`, `USGS 01646500`); a site another agency holds goes in as its digits alone. The tools report each correction once (`USGS-1646500` → `01646500`), including deferred sites. Every spelling counts toward the 500-input limit but identifies one site for lookup, batching and catalog cursors
 - Common names for an input are accepted: `siteNumber`, `site_number`, and `siteId` for `site` and `sites`, `state`, `county`, and `hucCd` on `water_find_sites`, and `timeSeriesId` for `methodId`. Sending an alias beside the input it stands for is refused
@@ -238,7 +250,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install:**
 
@@ -284,7 +296,8 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 | `src/config` | Server-specific environment variable parsing and validation with Zod. |
 | `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). |
 | `src/mcp-server/resources` | Resource definitions (`*.resource.ts`). |
-| `src/services/waterdata` | USGS Water Data client (OGC collections and Statistics API, one deadline per tool call), site discovery, the shared site-list batching rule, observations (daily, instantaneous, field-measurement, and peak), percentile statistics, site-series metadata, parameter-code catalog reader (24-hour cache), and curated parameter table. |
+| `src/services/waterdata` | USGS Water Data client (OGC collections, Statistics and Samples APIs, one deadline per tool call), site discovery, the shared site-list batching rule, observations (daily, instantaneous, field-measurement, and peak), percentile statistics, site-series metadata, parameter-code catalog reader (24-hour cache), and curated parameter table. |
+| `src/services/flood` | NWS forecasts and thresholds, USGS GageStats studies and flow estimates. |
 | `src/services/canvas` | DataCanvas accessor, caller-supplied `canvas_id` resolution, and deterministic table names for DuckDB-backed spillover. |
 | `tests/` | Unit and integration tests mirroring `src/`. |
 
