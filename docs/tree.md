@@ -1,6 +1,6 @@
 # usgs-water-mcp-server - Directory Structure
 
-Generated on: 2026-12-30 06:53:21
+Generated on: 2026-12-30 07:21:14
 
 ```text
 usgs-water-mcp-server/
@@ -32,6 +32,7 @@ usgs-water-mcp-server/
 │   ├── 0.6.x/
 │   ├── 0.7.x/
 │   ├── 0.8.x/
+│   ├── 0.9.x/
 │   └── template.md
 ├── docs/
 │   ├── design.md

@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.9.0](changelog/0.9.x/0.9.0.md) — 2026-12-29 · ⚠️ Breaking
+
+USGS water-quality results now include non-detects and reporting limits. Gage readings come with NWS flood status and published flood-frequency estimates where available.
+
 ## [0.8.1](changelog/0.8.x/0.8.1.md) — 2026-12-23
 
 Empty water_get_series results say why, USGS-prefixed site numbers and common input names are accepted, and a null qualifier no longer fails a read.
