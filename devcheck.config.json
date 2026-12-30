@@ -7,13 +7,14 @@
       "tsc-alias",
       "depcheck",
       "@cyanheads/mcp-ts-core",
+      "@opentelemetry/api",
       "@socketsecurity/bun-security-scanner",
       "bun"
     ],
     "ignorePatterns": []
   },
   "outdated": {
-    "allowlist": []
+    "allowlist": ["@opentelemetry/api"]
   },
   "lint": {
     "truncationAllowlist": ["water_get_site_data_catalog"]
