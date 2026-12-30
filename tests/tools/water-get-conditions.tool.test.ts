@@ -36,6 +36,16 @@ import {
   waterDataFixture,
 } from '../helpers/water-data-fake.js';
 
+// Flood readers have their own fetch-seam contract suite. Keep Water Data request counts isolated.
+vi.mock('@/services/flood/flood-frequency.js', async (load) => ({
+  ...(await load<typeof import('@/services/flood/flood-frequency.js')>()),
+  floodFrequency: async () => new Map(),
+}));
+vi.mock('@/services/flood/nws-flood.js', async (load) => ({
+  ...(await load<typeof import('@/services/flood/nws-flood.js')>()),
+  nwsFlood: async () => new Map(),
+}));
+
 vi.mock('@/services/waterdata/observations.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/waterdata/observations.js')>()),
   getReadings: vi.fn(),
@@ -110,6 +120,7 @@ type Conditions = {
 /** A reading series as getReadings returns it — Potomac discharge unless overridden. */
 function readingSeries(overrides: Partial<NwisTimeSeries> = {}): NwisTimeSeries {
   return {
+    agencyCode: 'USGS',
     siteNumber: '01646500',
     siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
     parameterCd: '00060',
@@ -1487,7 +1498,7 @@ describe('no_data_for_parameter', () => {
     // One wording for a one-site call and for a call whose error names several sites.
     const { hint } = recovery('no_data_for_parameter');
     expect(hint).toBe(
-      'Call water_get_site_data_catalog for each site the error names (it takes one site per call): not_found means no such site, an empty series list means the parameter was never measured there, and endDate gives the last report. For a gage silent only in the last two hours, call water_get_readings with a longer period.',
+      'Check each site with water_get_site_data_catalog using seriesType="instantaneous". Follow nextCursor for more sensors. not_found means no such site. The listed endDate can lag readings. Try water_get_readings with a longer period for a silent gage.',
     );
     const contract = JSON.stringify(tool.errors);
     expect(contract).not.toContain('water_find_sites');
@@ -1500,7 +1511,7 @@ describe('no_data_for_parameter', () => {
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.NotFound,
       message:
-        'No 00060 data came back for site 01646500 in the last 2 hours — the site may never have measured this parameter, or reported nothing in that window. water_get_site_data_catalog tells them apart (an empty series list: never measured; endDate: the last report), and water_get_readings with a longer period returns the latest value of a gage silent only in the last two hours.',
+        'No 00060 data came back for site 01646500 in the last 2 hours — the site may have no instantaneous series or may have been silent. Check each site with water_get_site_data_catalog using seriesType="instantaneous". Follow nextCursor for more sensors. not_found means no such site. The listed endDate can lag readings. Try water_get_readings with a longer period for a silent gage.',
       data: { reason: 'no_data_for_parameter', recovery: recovery('no_data_for_parameter') },
     });
   });
@@ -1539,9 +1550,9 @@ describe('no_data_for_parameter', () => {
     );
     const error = await contractError(tool, { site: '01646500', parameterCd: '00060' });
     expect(error.message).toContain(
-      'the site may not exist, may never have measured this parameter',
+      'the site may not exist, have no instantaneous series or have been silent',
     );
-    expect(error.message).toContain('not_found: no such site');
+    expect(error.message).toContain('not_found means no such site');
   });
 
   it('names a longer readings period when the series reported nothing in two hours', async () => {
@@ -1551,7 +1562,7 @@ describe('no_data_for_parameter', () => {
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.NotFound,
       message:
-        "No reading for site 01646500 parameter 00060 in the last 2 hours — the site reports this parameter but sent no value in that window. Call water_get_readings with a longer period for its latest value; water_get_site_data_catalog gives the series' endDate, its last report.",
+        'No reading for site 01646500 parameter 00060 in the last 2 hours — the site reports this parameter but sent no value in that window. Try water_get_readings with a longer period. The endDate in water_get_site_data_catalog can lag readings.',
       data: { reason: 'no_data_for_parameter', recovery: recovery('no_data_for_parameter') },
     });
     expect(statisticsRequests()).toEqual([]);
@@ -1850,7 +1861,7 @@ describe('a list of sites (#62)', () => {
     expect(quiet.has(sites[102] as string)).toBe(true);
     expect(all.missingSites).not.toContain(sites[102]);
     expect(text).toContain(
-      `**No reading in the last 2 hours:** ${all.missingSites.join(', ')} — check each with water_get_site_data_catalog`,
+      `**No reading in the last 2 hours:** ${all.missingSites.join(', ')} — Check each site with water_get_site_data_catalog`,
     );
     expect(text).toContain(deferredLine(sites.slice(100)));
   });
@@ -1882,7 +1893,7 @@ describe('a list of sites (#62)', () => {
     const error = await contractError(tool, { sites, parameterCd: '00060' });
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.NotFound,
-      message: `No 00060 reading came back in the last 2 hours for any of the 3 sites read (${sites.join(', ')}) — each may not exist, may never have measured this parameter, or reported nothing in that window. water_get_site_data_catalog tells these apart (not_found: no such site; an empty series list: never measured; endDate: the last report), and water_get_readings with a longer period returns the latest value of a gage silent only in the last two hours.`,
+      message: `No 00060 reading came back in the last 2 hours for any of the 3 sites read (${sites.join(', ')}) — each site may not exist, have no instantaneous series or have been silent. Check each site with water_get_site_data_catalog using seriesType="instantaneous". Follow nextCursor for more sensors. not_found means no such site. The listed endDate can lag readings. Try water_get_readings with a longer period for a silent gage.`,
       data: { reason: 'no_data_for_parameter', recovery: recovery('no_data_for_parameter') },
     });
     expect(statisticsRequests()).toEqual([]);
@@ -2043,7 +2054,7 @@ describe('format', () => {
   });
 
   const MISSING =
-    '**No reading in the last 2 hours:** 01646700 — check each with water_get_site_data_catalog: not_found means no such site, an empty series list means it never measured the parameter, and endDate gives its last report. water_get_readings with a longer period returns the latest value of a gage silent only in the last two hours.';
+    '**No reading in the last 2 hours:** 01646700 — Check each site with water_get_site_data_catalog using seriesType="instantaneous". Follow nextCursor for more sensors. not_found means no such site. The listed endDate can lag readings. Try water_get_readings with a longer period for a silent gage.';
   const DEFERRED =
     '**Deferred sites (2):** 01646800, 01646900 — not read in this call; resubmit them as `sites` in another call.';
 

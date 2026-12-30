@@ -7,6 +7,7 @@
 
 import { type Context, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { BoundedCache } from '@cyanheads/mcp-ts-core/utils';
 import { CURATED_PARAMETERS, type CuratedParameter } from './curated-parameters.js';
 import { startDeadline } from './request-deadline.js';
 import { fetchOgcItems } from './water-data-client.js';
@@ -49,8 +50,11 @@ const CatalogFeatureSchema = z.object({
   }),
 });
 
-let cache: { catalog: readonly CatalogParameter[]; fetchedAt: number } | undefined;
-let inFlight: Promise<readonly CatalogParameter[]> | undefined;
+const cache = new BoundedCache<readonly CatalogParameter[]>({
+  name: 'parameter-codes',
+  ttlMs: CACHE_TTL_MS,
+  maxBytes: 32 * 1024 * 1024,
+});
 
 /**
  * The full parameter-code catalog, sorted by code. Served from the module-scope cache while it is
@@ -62,16 +66,7 @@ let inFlight: Promise<readonly CatalogParameter[]> | undefined;
  * (`ConfigurationError`) pass through unchanged.
  */
 export function getParameterCatalog(ctx: Context): Promise<readonly CatalogParameter[]> {
-  if (cache && Date.now() - cache.fetchedAt < CACHE_TTL_MS) return Promise.resolve(cache.catalog);
-  inFlight ??= fetchCatalog(ctx)
-    .then((catalog) => {
-      cache = { catalog, fetchedAt: Date.now() };
-      return catalog;
-    })
-    .finally(() => {
-      inFlight = undefined;
-    });
-  return inFlight;
+  return cache.getOrLoad('parameter-codes', (signal) => fetchCatalog(ctx, signal));
 }
 
 /**
@@ -86,14 +81,14 @@ function decodeAngleBrackets(text: string): string {
  * Read every catalog page, following `next` links, under a budget of its own. The shared fetch
  * carries no caller's abort signal — one caller cancelling must not fail the others waiting on it.
  */
-async function fetchCatalog(ctx: Context): Promise<CatalogParameter[]> {
+async function fetchCatalog(ctx: Context, signal: AbortSignal): Promise<CatalogParameter[]> {
   let features: z.infer<typeof CatalogFeatureSchema>[];
   try {
     features = await fetchOgcItems('parameter-codes', CATALOG_QUERY, CatalogFeatureSchema, {
       ctx,
       deadline: startDeadline(),
       operation: 'getParameterCatalog',
-      signal: undefined,
+      signal,
     });
   } catch (err: unknown) {
     // The rate-limit wait and the key fix are the caller's to act on — keep them as raised.

@@ -52,20 +52,20 @@ const CANVAS_HINTS = {
   syntax:
     'Fix the SQL syntax the message names and send a single read-only SELECT. Put AS before an alias that is a SQL keyword, or double-quote it.',
   binder:
-    "Correct the column or function the message names; list the staged columns with this server's dataframe-describe tool.",
+    "Correct the column or function the message names; describe the table by its name with this server's dataframe-describe tool to see its columns.",
   catalog:
-    "Correct the function, type, collation, or schema name the message reports missing — list the staged tables with this server's dataframe-describe tool.",
+    'Correct the function, type, collation, or schema name the message reports missing. Staged tables go by the names the tools that staged them returned.',
   deniedFunction: 'Remove the function the message names — only the staged tables are queryable.',
   bareCurrentSchema:
     'Qualify a column named current_schema with its table (<table>.current_schema), or remove the reference — the current_schema() function is not available.',
   conversion:
     'Wrap the cast in TRY_CAST, or filter out the rows the message names before converting them.',
   readOnly:
-    "Send a read-only SELECT over the staged tables — list them with this server's dataframe-describe tool. This surface reads no files and cannot create, alter, or drop anything.",
+    'Send a read-only SELECT over the staged tables, by the names the tools that staged them returned. This surface reads no files and cannot create, alter, or drop anything.',
   systemCatalog:
-    "Query only the staged dataframe tables; use this server's dataframe-describe tool to list them.",
+    'Query only the staged dataframe tables, by the names the tools that staged them returned.',
   missingTable:
-    "Re-run the tool that produced this table to stage it again, or list the currently staged tables with this server's dataframe-describe tool.",
+    'Re-run the tool that produced this table to stage it again, or check the name against the one that tool returned.',
   canvasNotFound:
     'Re-run the tool that produced this canvas_id to stage fresh data, or verify the id was copied correctly.',
 } as const;
@@ -104,7 +104,7 @@ const CANVAS_ERRORS = {
     ),
   /** Provider prepare step — a SELECT naming a column DuckDB's binder could not resolve. */
   binderFailure: (binderMessage: string) =>
-    validationError(`Canvas query failed to prepare: ${binderMessage}`, {
+    validationError(`Canvas query failed to prepare: ${binderMessage.split('\n\nLINE ')[0]}`, {
       reason: 'invalid_sql',
       statementType: 'UNKNOWN',
       binderMessage,

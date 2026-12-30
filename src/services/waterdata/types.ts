@@ -69,6 +69,8 @@ export interface NwisValueRecord {
  * window.
  */
 export interface NwisTimeSeries {
+  /** Agency of the resolved monitoring location. Bare site numbers can belong to other networks. */
+  agencyCode: string;
   /**
    * The series' label: its sublocation, then its description in brackets —
    * "From multiparameter sonde, [Discontinued]", "[Radar]", "Met station". Null when the series has

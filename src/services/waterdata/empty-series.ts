@@ -143,24 +143,47 @@ const either = new Intl.ListFormat('en-US', { type: 'disjunction' });
 
 /** The selectors the caller sent that would stop `groups` from being selected. */
 function omissions(query: EmptySeriesQuery, groups: SeriesGroup[]): string {
-  const statless = groups.filter((group) => group.statCd === null);
-  const statCd =
-    query.statCd && statless.length > 0
-      ? ` Omit statCd${statless.length < groups.length ? ' for any type but daily' : ''}.`
-      : '';
-  return `${statCd}${query.methodId ? ' Omit methodId.' : ''}`;
+  const method = query.methodId ? ' Omit methodId.' : '';
+  if (!query.statCd || !groups.some((group) => group.statCd === null)) return method;
+  const mixed = groups.some((group) => group.statCd !== null);
+  return ` Omit statCd${mixed ? ' for any type but daily' : ''}.${method}`;
 }
 
 /**
- * Point at the readable groups that may hold the requested dates: those whose listed dates overlap
- * them, else those the catalog records no dates for, which rarely hold any. Undefined when there is
- * neither.
+ * A live sensor's listed end can trail its readings by more than a week. Allow two weeks for a
+ * suggestion only, never as evidence of coverage. The last possible local day uses UTC+14.
  */
+function mayLag(row: SiteCatalogSeries, query: EmptySeriesQuery): boolean {
+  if (row.seriesType !== 'instantaneous') return false;
+  const range = bounds(row);
+  if (!range || range.end.slice(0, 10) >= query.endDate) return false;
+  const now = Date.now();
+  return (
+    Date.parse(range.end) >= now - 14 * 24 * HOUR_MS &&
+    Date.parse(query.startDate) <= now + 14 * HOUR_MS
+  );
+}
+
+const LAG_NOTE = 'The catalog’s end date can lag live readings.';
+
+/** Distinguish listed overlap from possible lag. An undated series is a last resort. */
 function reachingHint(query: EmptySeriesQuery, groups: SeriesGroup[]): string | undefined {
   const readable = groups.filter((group) => group.seriesType);
   const reaching = readable.filter(({ rows }) => rows.some((row) => overlaps(row, query)));
+  const recent = readable.find(({ rows }) => rows.some((row) => mayLag(row, query)));
+  const advice: string[] = [];
   if (reaching.length > 0)
-    return `For these dates, try ${either.format(reaching.map(selector))}: the listed dates overlap the request, though a series can have gaps.${omissions(query, reaching)}`;
+    advice.push(
+      `For these dates, try ${either.format(reaching.map(selector))}: the listed dates overlap the request, though a series can have gaps.`,
+    );
+  if (recent) {
+    if (!reaching.includes(recent)) {
+      advice.push(`Try ${selector(recent)} for recent readings.`);
+      reaching.push(recent);
+    }
+    advice.push(LAG_NOTE);
+  }
+  if (advice.length > 0) return `${advice.join(' ')}${omissions(query, reaching)}`;
   const undated = readable.filter(({ rows }) => rows.some((row) => !bounds(row)));
   if (undated.length > 0)
     return `For these dates, try ${either.format(undated.map(selector))}, though the catalog records no dates for it, so it may hold no records.${omissions(query, undated)}`;
@@ -192,7 +215,9 @@ export function describeEmptySeries(
   if (partial && (readable.length === 0 || seriesType === 'field')) return;
 
   const lead = `No ${seriesType} records of parameter ${parameterCd}${statCd ? `, statistic ${statCd},` : ''}${methodId ? ` with methodId ${methodId}` : ''} at site ${site}${siteName ? ` (${siteName})` : ''} from ${startDate} to ${endDate}.`;
-  const partialNote = partial ? ' It could only be read in part, so other series may exist.' : '';
+  const partialNote = partial
+    ? ' The site’s catalog could only be read in part, so other series may exist.'
+    : '';
   const reason = (cause: string, hint: string): EmptySeriesReason => ({
     message: `${lead} ${cause}${partialNote}`,
     hint,
@@ -237,10 +262,14 @@ export function describeEmptySeries(
   const named = methodId ? readable.find((row) => row.timeSeriesId === methodId) : undefined;
   if (named) {
     const group = groupOf(named);
-    const dates = isOutside(named, query) ? ', and dates inside its range' : '';
+    const dates = mayLag(named, query)
+      ? `. ${LAG_NOTE}`
+      : isOutside(named, query)
+        ? ', and dates inside its range.'
+        : '.';
     return reason(
       `methodId ${methodId} names a series of another kind: ${describeGroup(group)}.`,
-      `Pass ${selector(group)} with this methodId${dates}.${omissions({ ...query, methodId: undefined }, [group])}`,
+      `Pass ${selector(group)} with this methodId${dates}${omissions({ ...query, methodId: undefined }, [group])}`,
     );
   }
 

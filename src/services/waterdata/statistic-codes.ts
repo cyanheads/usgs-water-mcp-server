@@ -5,6 +5,7 @@
  */
 
 import { type Context, z } from '@cyanheads/mcp-ts-core';
+import { BoundedCache } from '@cyanheads/mcp-ts-core/utils';
 import { startDeadline } from './request-deadline.js';
 import { fetchOgcItems } from './water-data-client.js';
 
@@ -16,8 +17,11 @@ const StatisticCodeSchema = z.object({
   properties: z.object({ statistic_name: z.string().nullish() }),
 });
 
-let cache: { fetchedAt: number; names: ReadonlyMap<string, string> } | undefined;
-let inFlight: Promise<ReadonlyMap<string, string>> | undefined;
+const cache = new BoundedCache<ReadonlyMap<string, string>>({
+  name: 'statistic-codes',
+  ttlMs: CACHE_TTL_MS,
+  maxBytes: 2 * 1024 * 1024,
+});
 
 /**
  * WaterServices wrote a statistic's name in sentence case ("Maximum"); the collection writes it in
@@ -31,12 +35,12 @@ function sentenceCase(name: string): string {
  * The one request shared by every caller waiting on it, so it carries no caller's signal — one
  * caller cancelling must not fail the others — and runs on its own deadline.
  */
-async function load(ctx: Context): Promise<ReadonlyMap<string, string>> {
+async function load(ctx: Context, signal: AbortSignal): Promise<ReadonlyMap<string, string>> {
   const features = await fetchOgcItems(
     'statistic-codes',
     new URLSearchParams({ limit: '5000', skipGeometry: 'true', properties: 'statistic_name' }),
     StatisticCodeSchema,
-    { ctx, deadline: startDeadline(), operation: 'getStatisticNames', signal: undefined },
+    { ctx, deadline: startDeadline(), operation: 'getStatisticNames', signal },
   );
   const names = new Map<string, string>();
   for (const { id, properties } of features) {
@@ -53,14 +57,5 @@ async function load(ctx: Context): Promise<ReadonlyMap<string, string>> {
  * @throws {McpError} whatever the Water Data client raises for the read.
  */
 export function getStatisticNames(ctx: Context): Promise<ReadonlyMap<string, string>> {
-  if (cache && Date.now() - cache.fetchedAt < CACHE_TTL_MS) return Promise.resolve(cache.names);
-  inFlight ??= load(ctx)
-    .then((names) => {
-      cache = { names, fetchedAt: Date.now() };
-      return names;
-    })
-    .finally(() => {
-      inFlight = undefined;
-    });
-  return inFlight;
+  return cache.getOrLoad('statistic-codes', (signal) => load(ctx, signal));
 }

@@ -7,13 +7,10 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { BoundedCache } from '@cyanheads/mcp-ts-core/utils';
+import { awaitShared } from './await-shared.js';
 import { type SiteTimeZone, siteTimeZone } from './site-local-time.js';
-import {
-  deadlineExceeded,
-  fetchOgcItems,
-  isRetryDeadline,
-  type WaterDataRequest,
-} from './water-data-client.js';
+import { fetchOgcItems, isRetryDeadline, type WaterDataRequest } from './water-data-client.js';
 
 /** A monitoring location, identified the way every OGC collection and the Statistics API need. */
 export interface ResolvedSite {
@@ -43,27 +40,12 @@ const LocationSchema = z.object({
   }),
 });
 
-const cache = new Map<string, { expiresAt: number; site: ResolvedSite }>();
-
-function cached(siteNumber: string): ResolvedSite | undefined {
-  const entry = cache.get(siteNumber);
-  if (!entry) return undefined;
-  if (entry.expiresAt <= Date.now()) {
-    cache.delete(siteNumber);
-    return undefined;
-  }
-  return entry.site;
-}
-
-function remember(site: ResolvedSite): void {
-  cache.delete(site.siteNumber);
-  cache.set(site.siteNumber, { site, expiresAt: Date.now() + CACHE_TTL_MS });
-  while (cache.size > CACHE_MAX_ENTRIES) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
-}
+const cache = new BoundedCache<ResolvedSite>({
+  name: 'monitoring-locations',
+  ttlMs: CACHE_TTL_MS,
+  maxEntries: CACHE_MAX_ENTRIES,
+  maxBytes: 8 * 1024 * 1024,
+});
 
 /**
  * When one number is registered under several agencies, the USGS record wins — it is the one a
@@ -124,32 +106,11 @@ async function loadBatch(
   for (const number of numbers) inFlight.set(number, entry);
   try {
     for (const site of (await entry.load).values()) {
-      remember(site);
+      cache.set(site.siteNumber, site);
       resolved.set(site.siteNumber, site);
     }
   } finally {
     for (const number of numbers) if (inFlight.get(number) === entry) inFlight.delete(number);
-  }
-}
-
-/**
- * Wait for another call's `load` for as long as `request` may run.
- *
- * @throws its cancellation reason, or {@link deadlineExceeded} once its own budget is spent, which
- *   can come before that of the call that started the load.
- */
-async function untilOver<T>(load: Promise<T>, request: WaterDataRequest): Promise<T> {
-  const { deadline, signal } = request;
-  const { promise: over, reject } = Promise.withResolvers<never>();
-  const onAbort = () => reject(signal?.reason);
-  if (signal?.aborted) onAbort();
-  signal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => reject(deadlineExceeded(request, 0)), deadline.remainingMs());
-  try {
-    return await Promise.race([load, over]);
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -167,7 +128,7 @@ async function joinLoad(
 ): Promise<void> {
   let found: Map<string, ResolvedSite>;
   try {
-    found = await untilOver(entry.load, request);
+    found = await awaitShared(entry.load, request, 'the site lookup');
   } catch (error) {
     const isOver = request.signal?.aborted || request.deadline.remainingMs() <= 0;
     if (isOver || !(entry.signal?.aborted || isRetryDeadline(error))) throw error;
@@ -197,7 +158,7 @@ export async function resolveSites(
   const missing: string[] = [];
   const joined = new Map<InFlightLoad, string[]>();
   for (const number of new Set(siteNumbers)) {
-    const hit = cached(number);
+    const hit = cache.get(number);
     const pending = hit ? undefined : inFlight.get(number);
     if (hit) resolved.set(number, hit);
     else if (pending) joined.set(pending, [...(joined.get(pending) ?? []), number]);

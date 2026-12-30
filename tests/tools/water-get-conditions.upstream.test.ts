@@ -37,6 +37,16 @@ import {
   waterDataFixture,
 } from '../helpers/water-data-fake.js';
 
+// Flood readers have their own fetch-seam contract suite. Keep Water Data request counts isolated.
+vi.mock('@/services/flood/flood-frequency.js', async (load) => ({
+  ...(await load<typeof import('@/services/flood/flood-frequency.js')>()),
+  floodFrequency: async () => new Map(),
+}));
+vi.mock('@/services/flood/nws-flood.js', async (load) => ({
+  ...(await load<typeof import('@/services/flood/nws-flood.js')>()),
+  nwsFlood: async () => new Map(),
+}));
+
 type ConditionsTool =
   typeof import('@/mcp-server/tools/definitions/water-get-conditions.tool.js')['waterGetConditions'];
 
@@ -800,7 +810,7 @@ describe('statuses without a ranking', () => {
       error: {
         code: JsonRpcErrorCode.NotFound,
         message:
-          "No reading for site 404931073382101 parameter 62610 in the last 2 hours — the site reports this parameter but sent no value in that window. Call water_get_readings with a longer period for its latest value; water_get_site_data_catalog gives the series' endDate, its last report.",
+          'No reading for site 404931073382101 parameter 62610 in the last 2 hours — the site reports this parameter but sent no value in that window. Try water_get_readings with a longer period. The endDate in water_get_site_data_catalog can lag readings.',
         data: { reason: 'no_data_for_parameter', recovery },
       },
     });
@@ -1076,7 +1086,7 @@ describe('#62: the 26 discharge gages of HUC 02070008 in one call', () => {
     expect(silent.structuredContent).toMatchObject({
       error: {
         code: JsonRpcErrorCode.NotFound,
-        message: `No reading for site ${SILENT} parameter 00060 in the last 2 hours — the site reports this parameter but sent no value in that window. Call water_get_readings with a longer period for its latest value; water_get_site_data_catalog gives the series' endDate, its last report.`,
+        message: `No reading for site ${SILENT} parameter 00060 in the last 2 hours — the site reports this parameter but sent no value in that window. Try water_get_readings with a longer period. The endDate in water_get_site_data_catalog can lag readings.`,
         data: { reason: 'no_data_for_parameter' },
       },
     });

@@ -289,6 +289,61 @@ describe('no series of the asked kind', () => {
   });
 });
 
+describe('a catalog behind the latest readings', () => {
+  const recent = { ...QUERY, startDate: '2026-12-29', endDate: '2026-12-29' };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-30T06:00:00Z'));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('keeps the overlapping series and the lagging alternative distinct, dropping incompatible selectors', () => {
+    const stopped = row('daily', span('2010-01-01', '2026-12-20'));
+    const reason = describeEmptySeries(
+      { ...recent, statCd: '00003', methodId: stopped.timeSeriesId },
+      catalog([
+        stopped,
+        row('field', span('2010-01-01', '2026-12-29')),
+        row('instantaneous', span('1991-10-05', '2026-12-23')),
+      ]),
+    );
+    expect(reason?.hint).toContain('try seriesType="field"');
+    expect(reason?.hint).toContain('seriesType="instantaneous"');
+    expect(reason?.hint).toContain('can lag');
+    expect(reason?.hint).toContain('Omit statCd.');
+    expect(reason?.hint).toContain('Omit methodId.');
+  });
+
+  it('keeps a method that already identifies the instantaneous series', () => {
+    const sensor = row('instantaneous', span('2007-10-01', '2026-12-23'));
+    const reason = describeEmptySeries(
+      { ...recent, statCd: '00003', methodId: sensor.timeSeriesId },
+      catalog([sensor], { nextCursor: 'more' }),
+    );
+    expect(reason?.message).toContain('The site’s catalog could only be read in part');
+    expect(reason?.hint).toContain('seriesType="instantaneous" with this methodId');
+    expect(reason?.hint).toContain('can lag');
+    expect(reason?.hint).not.toContain('dates inside');
+    expect(reason?.hint).toContain('Omit statCd.');
+  });
+
+  it.each([
+    ['2026-12-16T06:00:00Z', '2026-12-29', true],
+    ['2026-12-16T05:59:59Z', '2026-12-29', false],
+    ['2005-01-01T00:00:00Z', '2026-12-29', false],
+    ['2026-12-23T05:00:00Z', '2027-01-01', false],
+    ['2026-12-23T05:00:00Z', '1990-01-01', false],
+  ] as const)('end %s, request %s, lag advice %s', (end, day, suggest) => {
+    const sensor = row('instantaneous', [utc('1991-10-05'), end]);
+    const query = { ...QUERY, startDate: day, endDate: day };
+    const reason = describeEmptySeries(query, catalog([sensor]));
+    expect(reason?.hint.includes('can lag')).toBe(suggest);
+    expect(
+      describeEmptySeries({ ...query, seriesType: 'instantaneous' }, catalog([sensor]))?.hint,
+    ).not.toContain('can lag');
+  });
+});
+
 describe('a catalog read only in part', () => {
   const partial = (series: SiteCatalogSeries[]) => catalog(series, { nextCursor: 'more' });
 
@@ -308,7 +363,7 @@ describe('a catalog read only in part', () => {
       describeEmptySeries(QUERY, partial([row('daily', span('1990-01-01', '1999-01-01'))]))
         ?.message,
     ).toBe(
-      `${LEAD} The dates fall outside every listed series that matches the request: seriesType="daily" with statCd="00003" (Mean, 1990-01-01 to 1999-01-01). It could only be read in part, so other series may exist.`,
+      `${LEAD} The dates fall outside every listed series that matches the request: seriesType="daily" with statCd="00003" (Mean, 1990-01-01 to 1999-01-01). The site’s catalog could only be read in part, so other series may exist.`,
     );
   });
 });

@@ -1,6 +1,6 @@
 /**
  * @fileoverview The site-list rule shared by the tools that take many site numbers
- * (`water_get_readings`, `water_get_conditions`): accept up to {@link SITE_LIST_MAX} numbers,
+ * (`water_get_readings`, `water_get_conditions`, `water_get_samples`): accept up to {@link SITE_LIST_MAX} numbers,
  * read the first {@link SITE_BATCH_SIZE} distinct ones, and hand the rest back as deferred
  * sites for the caller to resubmit.
  * @module services/waterdata/site-batch
@@ -13,6 +13,10 @@ export const SITE_BATCH_SIZE = 100;
 
 /** Site numbers a call accepts — the largest page `water_find_sites` returns. */
 export const SITE_LIST_MAX = 500;
+
+/** An empty sensor page says nothing about discrete sampling or later pages. */
+export const SENSOR_CATALOG_HINT =
+  'Check each site with water_get_site_data_catalog using seriesType="instantaneous". Follow nextCursor for more sensors. not_found means no such site. The listed endDate can lag readings.';
 
 /** One call's split of a site list. Both arrays hold distinct numbers in input order. */
 export interface SiteBatch {

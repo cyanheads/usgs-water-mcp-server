@@ -191,6 +191,7 @@ describe('assembleSeries', () => {
       context(),
     );
     expect(series).toEqual({
+      agencyCode: 'USGS',
       siteNumber: '01646500',
       siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
       parameterCd: '00060',
@@ -517,6 +518,7 @@ describe('assembleFieldSeries', () => {
       measurementContext(),
     );
     expect(series).toEqual({
+      agencyCode: 'USGS',
       siteNumber: '400954074302001',
       siteName: '250790-- Imlaystown MW1',
       parameterCd: '72019',
@@ -748,6 +750,7 @@ describe('assemblePeakSeries', () => {
     );
     expect(series).toEqual([
       {
+        agencyCode: 'USGS',
         siteNumber: '01646500',
         siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
         parameterCd: '00060',

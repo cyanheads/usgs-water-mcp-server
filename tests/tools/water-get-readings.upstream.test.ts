@@ -279,7 +279,7 @@ describe('water_get_readings over captured Water Data responses', () => {
       ['14233500', COWLITZ_Q, 6],
     ]);
     expect(text).toContain(
-      '**No series returned for:** 99999999 — check each with water_get_site_data_catalog: not_found means no such site, an empty series list means it never measured the parameter.',
+      '**No series returned for:** 99999999 — Check each site with water_get_site_data_catalog using seriesType="instantaneous". Follow nextCursor for more sensors. not_found means no such site. The listed endDate can lag readings.',
     );
   });
 
@@ -525,7 +525,7 @@ describe('water_get_readings over captured Water Data responses', () => {
       expect(collectionsSent()).toEqual(['monitoring-locations']);
     });
 
-    it('fails no_data_for_parameter when a real site never measured the parameter', async () => {
+    it('fails no_data_for_parameter when a real site has no instantaneous series for the parameter', async () => {
       water.route(...upstream());
       const { result } = await readings({ sites: ['01646500'], parameterCd: ['72203'] });
 
@@ -724,7 +724,9 @@ describe('water_get_readings over captured Water Data responses', () => {
         deferredSites: [],
         query: { sites: ['01646500', '99999999'] },
       });
-      expect(text).toContain('**No series returned for:** 99999999 — check each');
+      expect(text).toContain(
+        '**No series returned for:** 99999999 — Check each site with water_get_site_data_catalog',
+      );
       expect(numbersAsked()).toEqual(['01646500', '99999999']);
     });
 

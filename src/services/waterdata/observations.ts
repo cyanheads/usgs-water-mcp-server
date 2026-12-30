@@ -11,7 +11,6 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { timeout } from '@cyanheads/mcp-ts-core/errors';
 import type {
   FieldSeries,
   NwisTimeSeries,
@@ -20,6 +19,7 @@ import type {
   PeakSeries,
   SeriesType,
 } from '@/services/waterdata/types.js';
+import { awaitShared } from './await-shared.js';
 import { cqlIn } from './cql2-text.js';
 import {
   assembleFieldSeries,
@@ -310,55 +310,6 @@ async function readMetadata(
     request,
   );
   return entries.map(toMetadata);
-}
-
-/**
- * Wait on a read shared with other calls (it carries no caller's signal), giving up at once when
- * this call is cancelled or its deadline runs out. The shared read itself keeps going.
- */
-function awaitShared<T>(load: Promise<T>, request: WaterDataRequest, what: string): Promise<T> {
-  const { deadline, operation, signal } = request;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      settle();
-      reject(signal?.reason);
-    };
-    const timer = setTimeout(() => {
-      settle();
-      reject(
-        timeout(
-          `${operation} ran out of the ${deadline.budgetMs} ms budget for this call waiting for ${what}.`,
-          {
-            reason: 'retry_deadline_exceeded',
-            deadlineMs: deadline.budgetMs,
-            elapsedMs: deadline.elapsedMs(),
-            operation,
-          },
-        ),
-      );
-    }, deadline.remainingMs());
-    function settle() {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-    }
-    // Observe the shared read before any early exit: this call may have started it, and a failure
-    // no caller is waiting on would otherwise surface as an unhandled rejection.
-    load.then(
-      (value) => {
-        settle();
-        resolve(value);
-      },
-      (error: unknown) => {
-        settle();
-        reject(error);
-      },
-    );
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 const catalogIndexes = new WeakMap<

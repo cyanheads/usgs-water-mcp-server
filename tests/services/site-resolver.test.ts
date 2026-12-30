@@ -268,7 +268,13 @@ describe('resolveSites', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(ended).toMatchObject({
       code: JsonRpcErrorCode.Timeout,
-      data: { reason: 'retry_deadline_exceeded', deadlineMs: 10_000 },
+      data: {
+        reason: 'retry_deadline_exceeded',
+        deadlineMs: 10_000,
+        elapsedMs: 10_000,
+        operation: 'resolveSites',
+        retryAttempts: 0,
+      },
     });
     held.release();
     expect((await first).get('01646500')?.monitoringLocationId).toBe('USGS-01646500');

@@ -26,6 +26,12 @@ import {
   waterDataFixture,
 } from '../helpers/water-data-fake.js';
 
+// Flood readers have their own fetch-seam contract suite. Keep Water Data request counts isolated.
+vi.mock('@/services/flood/flood-frequency.js', async (load) => ({
+  ...(await load<typeof import('@/services/flood/flood-frequency.js')>()),
+  floodFrequency: async () => new Map(),
+}));
+
 type SeriesTool =
   typeof import('@/mcp-server/tools/definitions/water-get-series.tool.js')['waterGetSeries'];
 
@@ -852,6 +858,23 @@ describe('water_get_series over captured Water Data responses', () => {
       },
     );
 
+    it('points to recent instantaneous data beyond the listed end on both error surfaces', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-30T06:00:00Z'));
+      water.route(...dailyUpstream(), ...siteCatalogRoutes(SALEM_GAGE_META, SALEM_GAGE_FIELD_META));
+      const { hint, text } = await emptyResult({
+        ...SALEM,
+        startDate: '2026-12-29',
+        endDate: '2026-12-29',
+        statCd: '00003',
+      });
+      for (const surface of [hint, text]) {
+        expect(surface).toContain('seriesType="instantaneous"');
+        expect(surface).toContain('can lag');
+        expect(surface).toContain('Omit statCd');
+      }
+    });
+
     it('suggests only the series whose listed dates reach the request', async () => {
       water.route(...dailyUpstream(), ...siteCatalogRoutes(SALEM_GAGE_META, SALEM_GAGE_FIELD_META));
       const { hint } = await emptyResult({
@@ -1010,7 +1033,7 @@ describe('water_get_series over captured Water Data responses', () => {
       const { message, hint } = await emptyResult(SALEM);
 
       expect(message).toBe(
-        'No daily records of parameter 00065 at site 14191000 (WILLAMETTE RIVER AT SALEM, OR) from 2024-01-01 to 2024-01-31. The catalog lists: seriesType="instantaneous" (2007-10-01 to 2026-12-23); seriesType="peak" (1861-12-04 to 2025-12-20). It could only be read in part, so other series may exist.',
+        'No daily records of parameter 00065 at site 14191000 (WILLAMETTE RIVER AT SALEM, OR) from 2024-01-01 to 2024-01-31. The catalog lists: seriesType="instantaneous" (2007-10-01 to 2026-12-23); seriesType="peak" (1861-12-04 to 2025-12-20). The site’s catalog could only be read in part, so other series may exist.',
       );
       expect(hint).toContain('try seriesType="instantaneous" or seriesType="peak"');
     });

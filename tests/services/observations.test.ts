@@ -184,6 +184,7 @@ function waterServices(fixture: string): WaterServicesBlock[] {
 
 describe('carriesValues', () => {
   const series = (values: string[]): NwisTimeSeries => ({
+    agencyCode: 'USGS',
     siteNumber: '01646500',
     siteName: '',
     parameterCd: '00060',
@@ -1019,6 +1020,7 @@ describe('getSeries — daily', () => {
     const [twin] = waterServices('expected-waterservices-dv-01646500-00060-20240101-10.json');
     expect(series).toEqual([
       {
+        agencyCode: 'USGS',
         siteNumber: '01646500',
         siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
         parameterCd: '00060',
@@ -1966,6 +1968,7 @@ describe('getSeries — peak', () => {
     peakRoutes();
     expect(await obs.getSeries(peaks, request('getSeries'))).toEqual([
       {
+        agencyCode: 'USGS',
         siteNumber: '01646500',
         siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
         parameterCd: '00060',

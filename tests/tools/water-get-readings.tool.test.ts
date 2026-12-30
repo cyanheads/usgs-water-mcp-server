@@ -41,6 +41,7 @@ const TIME_SERIES_ID = '063be3d188fc43859c6436f021a9a31f';
 
 const MOCK_SERIES: NwisTimeSeries[] = [
   {
+    agencyCode: 'USGS',
     siteNumber: '01646500',
     siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
     parameterCd: '00060',
@@ -63,6 +64,7 @@ const VALUES_CAP = 10;
 /** Build a mock IV series carrying `count` value records for one site+parameter. */
 function makeSeries(count: number, siteNumber = '01646500'): NwisTimeSeries {
   return {
+    agencyCode: 'USGS',
     siteNumber,
     siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
     parameterCd: '00060',
@@ -409,7 +411,7 @@ describe('waterGetReadings', () => {
       const text = textContent(waterGetReadings.format!(result)[0]);
 
       expect(text).toContain(
-        '**No series returned for:** 99999999 — check each with water_get_site_data_catalog: not_found means no such site, an empty series list means it never measured the parameter.',
+        '**No series returned for:** 99999999 — Check each site with water_get_site_data_catalog using seriesType="instantaneous". Follow nextCursor for more sensors. not_found means no such site. The listed endDate can lag readings.',
       );
       expect(text).not.toContain('water_find_sites');
     });

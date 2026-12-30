@@ -202,10 +202,13 @@ export const waterDataframeQuery = tool('water_dataframe_query', {
           throw ctx.fail('system_catalog_access', err.message, undefined, { cause: err });
         }
         if (typeof reason === 'string' && INVALID_SQL_REASONS.has(reason)) {
+          // These distinct SQL failures share one tool reason. Make the canvas's specific
+          // guidance explicit so the generic invalid_sql contract does not replace it.
+          const recovery = err.data?.recovery;
           throw ctx.fail(
             'invalid_sql',
             err.message,
-            { recovery: err.data?.['recovery'] },
+            recovery ? { recovery: { ...recovery } } : undefined,
             { cause: err },
           );
         }

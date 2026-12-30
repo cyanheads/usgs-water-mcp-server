@@ -20,6 +20,11 @@ import {
   sanitizeIdentifierToken,
   shortHash,
 } from '@/services/canvas/canvas-table-name.js';
+import {
+  floodFrequency,
+  formatFrequency,
+  frequencyFields,
+} from '@/services/flood/flood-frequency.js';
 import { explainEmptySeries } from '@/services/waterdata/empty-series.js';
 import {
   canonicalSiteNumber,
@@ -71,9 +76,7 @@ const CATALOG_INSTANTANEOUS_STAT_CD = '00011';
 const NUMERIC_METHOD_ID = /^\d+$/;
 
 /**
- * The columns of a staged daily table, declared rather than sniffed: the sniffer types a column off
- * its first rows, so an all-integer head would stage `value` as BIGINT and truncate a later
- * fraction, and text values would stage as VARCHAR and compare as strings.
+ * Keep a stable DOUBLE column for SQL, even when every observation is missing or integral.
  */
 const DAILY_COLUMNS: ColumnSchema[] = [
   { name: 'date_time', type: 'VARCHAR' },
@@ -87,10 +90,7 @@ const DAILY_COLUMNS: ColumnSchema[] = [
 ];
 
 /**
- * Every table but a daily one ends with `time_utc`. It stays text: the canvas has no TIMESTAMPTZ
- * column and its session zone follows the host, so a TIMESTAMP compared with `now()` would be off
- * by the host's offset without an error, while `CAST(time_utc AS TIMESTAMPTZ)` reads the trailing
- * `Z` on every host and the fixed width sorts chronologically as text.
+ * Preserve the published time_utc column type and fixed-width UTC text for existing SQL clients.
  */
 const TIME_UTC_COLUMN: ColumnSchema = { name: 'time_utc', type: 'VARCHAR' };
 
@@ -389,7 +389,7 @@ function recordDetails(v: z.infer<typeof ValueRecordSchema>): string {
 
 export const waterGetSeries = tool('water_get_series', {
   description:
-    'Get a time series for one USGS site and parameter over a date range, as time-ordered value records: daily values, instantaneous (~15-minute) readings, field measurements (values measured by hand on a site visit, such as a well’s groundwater level or a discharge measurement), or annual peaks. A site can hold several series for one query — one per daily statistic (mean, maximum, minimum), one per sensor (method), and one per field reading type; this returns one, reporting its statCd and methodId (its time-series ID), and lists the rest in otherSeries so any can be re-requested with the statCd and methodId inputs (methodId alone for a field or peak series). By default it returns the daily mean when one carries values, and the method with the most records. When both selectors are omitted, a notice flags a different daily statistic that has more records and values before the default’s first or after its last. Large sets (>500 records) return the most recent records inline with truncated=true — the last 500 without DataCanvas, and with DataCanvas enabled the complete series also spills to a canvas (canvas_id/table_name): inspect the staged table with water_dataframe_describe, then read the full series with water_dataframe_query. Use water_find_sites and water_list_parameters to resolve inputs; water_get_site_data_catalog lists a site’s series with their record bounds (beginDate/endDate), and a row’s timeSeriesId works as methodId.',
+    'Get a time series for one USGS site and parameter over a date range, as time-ordered value records: daily values, instantaneous (~15-minute) readings, field measurements (values measured by hand on a site visit, such as a well’s groundwater level or a discharge measurement), or annual peaks. USGS discharge peaks (00060) include published GageStats annual exceedance flows by study where available. A site can hold several series for one query — one per daily statistic (mean, maximum, minimum), one per sensor (method), and one per field reading type; this returns one, reporting its statCd and methodId (its time-series ID), and lists the rest in otherSeries so any can be re-requested with the statCd and methodId inputs (methodId alone for a field or peak series). By default it returns the daily mean when one carries values, and the method with the most records. When both selectors are omitted, a notice flags a different daily statistic that has more records and values before the default’s first or after its last. Large sets (>500 records) return the most recent records inline with truncated=true — the last 500 without DataCanvas, and with DataCanvas enabled a preview overflow stages the complete series on a canvas when capacity permits (canvas_id/table_name): inspect the staged table with water_dataframe_describe, then read the full series with water_dataframe_query. Use water_find_sites and water_list_parameters to resolve inputs; water_get_site_data_catalog lists a site’s series with their record bounds (beginDate/endDate), and a row’s timeSeriesId works as methodId.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     site: SiteNumberSchema,
@@ -428,6 +428,7 @@ export const waterGetSeries = tool('water_get_series', {
   }),
   inputAliases: { ...SITE_ALIASES, timeSeriesId: 'methodId', time_series_id: 'methodId' },
   output: z.object({
+    ...frequencyFields,
     siteNumber: z.string().describe('USGS site number (8–15 digits, e.g. "01646500").'),
     siteName: z.string().describe('Human-readable USGS site name.'),
     parameterCd: z.string().describe('5-digit USGS parameter code (e.g. "00060" for discharge).'),
@@ -473,7 +474,7 @@ export const waterGetSeries = tool('water_get_series', {
         ValueRecordSchema.describe('A single value record with date-time, value, and qualifiers.'),
       )
       .describe(
-        'Time-ordered value records, oldest first within the slice. Holds every record when truncated is false; when truncated, the most recent records only — the last 500 without DataCanvas, or the last N that fit the inline preview budget when the full series is staged on a canvas.',
+        'Time-ordered value records, oldest first within the slice. Holds every record when truncated is false; when truncated, the most recent records only — the last 500 without DataCanvas, or the last N that fit the inline preview budget with DataCanvas. If the canvas pool is full, the preview returns without a table.',
       ),
     totalRecords: z
       .number()
@@ -635,18 +636,9 @@ export const waterGetSeries = tool('water_get_series', {
     {
       reason: 'canvas_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The supplied canvas_id names a canvas that never existed or has expired. Raised before any upstream request, so no upstream call is spent on it.',
+      when: 'The supplied canvas_id names a canvas that never existed, expired, or was evicted. Raised before any upstream request, so no upstream call is spent on it.',
       recovery:
-        'Omit canvas_id to stage this series on a fresh canvas, or pass an id returned by a call that is still within its canvas lifetime.',
-      thrownBy: 'service',
-    },
-    {
-      reason: 'canvas_capacity_exhausted',
-      code: JsonRpcErrorCode.RateLimited,
-      when: 'canvas_id was omitted and a fresh canvas was needed to stage the series, but this tenant already holds the maximum number of active canvases.',
-      recovery:
-        'Pass a canvas_id returned by an earlier call instead of starting a fresh canvas, or retry once an existing canvas expires.',
-      retryable: true,
+        'Omit canvas_id to stage this series on a fresh canvas, or pass the id of another active canvas.',
       thrownBy: 'service',
     },
   ],
@@ -804,7 +796,12 @@ export const waterGetSeries = tool('water_get_series', {
       seriesOffered: seriesList.length,
     });
 
+    const frequency =
+      ts.agencyCode === 'USGS' && ts.parameterCd === '00060' && input.seriesType === 'peak'
+        ? (await floodFrequency([ts.siteNumber], request)).get(ts.siteNumber)
+        : undefined;
     const selected = {
+      ...frequency,
       siteNumber: ts.siteNumber,
       siteName: ts.siteName,
       parameterCd: ts.parameterCd,
@@ -858,8 +855,6 @@ export const waterGetSeries = tool('water_get_series', {
 
     // Canvas spillover path
     if (canvas && totalRecords > SPILLOVER_THRESHOLD) {
-      instance ??= await canvas.acquire(undefined, ctx);
-
       // The name carries every dimension that changes the staged rows. registerTable is DROP +
       // CREATE, so a name that collapsed a site's daily and instantaneous series — different
       // quantities, identical columns — would replace one with the other and still report success.
@@ -884,7 +879,7 @@ export const waterGetSeries = tool('water_get_series', {
       );
 
       const spillResult = await spillover({
-        canvas: instance,
+        canvas: instance ?? (() => canvas.acquire(undefined, ctx, { signal: ctx.signal })),
         source: stagedRows(ts, input.seriesType),
         schema: STAGED_COLUMNS[input.seriesType],
         tableName,
@@ -903,16 +898,18 @@ export const waterGetSeries = tool('water_get_series', {
 
       emitNotice(
         spillResult.spilled
-          ? `Staged all ${totalRecords} records to table "${spillResult.handle.tableName}" — use water_dataframe_describe to inspect its columns, then water_dataframe_query to analyze the full series with SQL (canvas_id "${instance.canvasId}"). Showing last ${values.length} of ${totalRecords} records inline.`
-          : nothingStagedNotice,
+          ? `Staged all ${totalRecords} records to table "${spillResult.handle.tableName}" — use water_dataframe_describe to inspect its columns, then water_dataframe_query to analyze the full series with SQL (canvas_id "${spillResult.canvas.canvasId}"). Showing last ${values.length} of ${totalRecords} records inline.`
+          : spillResult.truncated
+            ? `The canvas pool is full. No table was staged. Showing last ${values.length} of ${totalRecords} records inline. Pass an existing canvas_id or narrow the date range.`
+            : nothingStagedNotice,
       );
 
       return {
         ...selected,
         values,
         totalRecords,
-        truncated: spillResult.spilled,
-        canvas_id: spillResult.spilled ? instance.canvasId : undefined,
+        truncated: spillResult.spilled || spillResult.truncated === true,
+        canvas_id: spillResult.spilled ? spillResult.canvas.canvasId : undefined,
         table_name: spillResult.spilled ? spillResult.handle.tableName : undefined,
         otherSeries,
       };
@@ -955,6 +952,7 @@ export const waterGetSeries = tool('water_get_series', {
       `**Statistic:** ${statisticLabel(result)} | **Method:** ${result.methodDescription ?? '(no description)'} | **Method ID:** ${result.methodId ?? 'none'}`,
     ];
 
+    lines.push(...formatFrequency(result));
     if (result.otherSeries.length > 0) {
       lines.push(
         `**Other series for this query** (re-request with ${reRequestInputs(result.seriesType)}): ${result.otherSeries
@@ -975,7 +973,7 @@ export const waterGetSeries = tool('water_get_series', {
       );
     } else if (result.truncated) {
       lines.push(
-        `*(showing last ${result.values.length} of ${result.totalRecords} records — narrow the date range or enable DataCanvas for full access)*`,
+        `*(showing last ${result.values.length} of ${result.totalRecords} records — narrow the date range for full access)*`,
       );
     }
 

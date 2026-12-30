@@ -6,6 +6,7 @@
  * @module tests/tools/water-get-series.tool.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import {
   configurationError,
   JsonRpcErrorCode,
@@ -30,6 +31,12 @@ import type {
 import { allText, textContent } from '../helpers/content-block.js';
 import { captureError, contractError, declaredRecovery } from '../helpers/error-contract.js';
 import { createWaterDataFake, type WaterDataFake } from '../helpers/water-data-fake.js';
+
+// Flood readers have their own fetch-seam contract suite. Keep Water Data request counts isolated.
+vi.mock('@/services/flood/flood-frequency.js', async (load) => ({
+  ...(await load<typeof import('@/services/flood/flood-frequency.js')>()),
+  floodFrequency: async () => new Map(),
+}));
 
 const recovery = (reason: string) => declaredRecovery(waterGetSeries.errors, reason);
 
@@ -90,6 +97,7 @@ const DISCHARGE_MEAN_ID = '2cf409b0d9694c01828f5d4ff14586a5';
 /** Build a mock time series with N chronological value records, oldest first. */
 function makeSeries(count: number, overrides: Partial<NwisTimeSeries> = {}): NwisTimeSeries {
   return {
+    agencyCode: 'USGS',
     siteNumber: '01646500',
     siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
     parameterCd: '00060',
@@ -122,6 +130,7 @@ function fieldSeries(
   })),
 ): FieldSeries {
   return {
+    agencyCode: 'USGS',
     siteNumber: '01646500',
     siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
     parameterCd: '00065',
@@ -140,6 +149,7 @@ function fieldSeries(
 /** The annual-peak series of 01646500 discharge, holding `values`. */
 function peakSeries(values: PeakValueRecord[]): PeakSeries {
   return {
+    agencyCode: 'USGS',
     siteNumber: '01646500',
     siteName: 'POTOMAC RIVER NEAR WASH, DC LITTLE FALLS PUMP STA',
     parameterCd: '00060',
@@ -214,6 +224,7 @@ function mockSpill(previewCount: number, { spilled = true }: { spilled?: boolean
     if (!spilled) return { spilled: false, previewRows: rows };
     return {
       spilled: true,
+      canvas: typeof opts.canvas === 'function' ? await opts.canvas() : opts.canvas,
       previewRows: rows.slice(0, previewCount),
       handle: {
         tableName: opts.tableName ?? 'spilled_00000000',
@@ -306,13 +317,53 @@ describe('waterGetSeries', () => {
     // Verify spillover was called with the correct source rows
     expect(mockSpillover).toHaveBeenCalledWith(
       expect.objectContaining({
-        canvas: expect.objectContaining({ canvasId: 'canvas0001' }),
+        canvas: expect.any(Function),
         tableName: 'water_series_01646500_00060_dv_20230101_20241231',
         source: expect.arrayContaining([
           expect.objectContaining({ site_number: '01646500', parameter_cd: '00060' }),
         ]),
       }),
     );
+  });
+
+  it('returns the latest preview without claiming a table when the canvas pool is full', async () => {
+    const { spillover: actual } = await vi.importActual<
+      typeof import('@cyanheads/mcp-ts-core/canvas')
+    >('@cyanheads/mcp-ts-core/canvas');
+    mockSpillover.mockImplementationOnce(actual);
+    mockGetSeries.mockResolvedValue([makeSeries(900)]);
+    const acquire = vi
+      .fn()
+      .mockRejectedValue(rateLimited('Pool full', { reason: 'canvas_capacity_exhausted' }));
+    mockCanvasInstance = { acquire };
+    const result = await runToolContract(waterGetSeries, SPILLING_INPUT);
+    expect(result.isError).toBeFalsy();
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(result.structuredContent).toMatchObject({
+      totalRecords: 900,
+      truncated: true,
+      notice: expect.stringContaining('canvas pool is full'),
+    });
+    const { values } = z
+      .object({
+        canvas_id: z.undefined(),
+        table_name: z.undefined(),
+        values: z.array(z.object({ value: z.string() })),
+      })
+      .parse(result.structuredContent);
+    expect(values.length).toBeLessThan(900);
+    expect(values.at(-1)?.value).toBe('13990');
+    expect(allText(result.content)).toContain('canvas pool is full');
+    expect(allText(result.content)).toContain('13990');
+  });
+
+  it('does not open a canvas when more than 500 records fit the preview', async () => {
+    mockGetSeries.mockResolvedValue([makeSeries(501)]);
+    const { acquire } = stageCanvas();
+    mockSpill(501, { spilled: false });
+    const result = await runToolContract(waterGetSeries, SPILLING_INPUT);
+    expect(result.structuredContent).toMatchObject({ truncated: false, totalRecords: 501 });
+    expect(acquire).not.toHaveBeenCalled();
   });
 
   it('does NOT spill when ≤500 records even if canvas is enabled', async () => {
@@ -1786,18 +1837,14 @@ describe('waterGetSeries', () => {
   });
 
   describe('canvas error contract (#39)', () => {
-    it('declares canvas_not_found and canvas_capacity_exhausted as service-thrown', () => {
+    it('declares a missing id as an error and treats exhausted capacity as a preview', () => {
       const byReason = Object.fromEntries(waterGetSeries.errors!.map((e) => [e.reason, e]));
 
       expect(byReason['canvas_not_found']).toMatchObject({
         code: JsonRpcErrorCode.NotFound,
         thrownBy: 'service',
       });
-      expect(byReason['canvas_capacity_exhausted']).toMatchObject({
-        code: JsonRpcErrorCode.RateLimited,
-        retryable: true,
-        thrownBy: 'service',
-      });
+      expect(byReason['canvas_capacity_exhausted']).toBeUndefined();
     });
 
     it('re-throws canvas_not_found with a hint naming the omit-for-a-fresh-canvas path', async () => {

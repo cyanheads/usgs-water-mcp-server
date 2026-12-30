@@ -18,6 +18,7 @@ import { QualifierSchema } from '@/services/waterdata/observation-series.js';
 import { carriesValues, getReadings } from '@/services/waterdata/observations.js';
 import {
   formatDeferredSites,
+  SENSOR_CATALOG_HINT,
   SITE_BATCH_SIZE,
   SITE_LIST_MAX,
   splitSiteBatch,
@@ -119,12 +120,12 @@ const ReadingResultSchema = z.object({
     .number()
     .int()
     .describe(
-      `Number of value records the upstream returned for this sensor over the requested period, before the ${VALUES_PER_SERIES_CAP}-record cap. Equals values.length when nothing was capped. 0 when the sensor reported nothing in the period — the endDate water_get_site_data_catalog lists for its timeSeriesId gives its last report.`,
+      `Number of value records the upstream returned for this sensor over the requested period, before the ${VALUES_PER_SERIES_CAP}-record cap. Equals values.length when nothing was capped. 0 when the sensor reported nothing in the period. The listed endDate in water_get_site_data_catalog can lag readings.`,
     ),
 });
 
 export const waterGetReadings = tool('water_get_readings', {
-  description: `Get the latest instantaneous (~15-min, real-time) values for USGS sites — per-site, per-parameter records with timestamp, value, unit, and provisional/approved qualifiers. Takes up to ${SITE_LIST_MAX} site numbers, a full water_find_sites page, and reads the first ${SITE_BATCH_SIZE} distinct ones; the rest return in deferredSites, in input order, to pass as sites in another call. Omitting parameterCd returns every parameter each site publishes. A site measuring one parameter with several sensors returns one series per sensor, each named by methodId (its time-series ID) and methodDescription; a sensor that reported nothing in the period still returns, with totalValues 0. At most ${MAX_SERIES} series return per call — every site that returned a series keeps at least one, and totalSeries reports how many the upstream returned; pass parameterCd or split the sites across calls to reach the rest. Each series returns only its ${VALUES_PER_SERIES_CAP} most recent records (totalValues reports the true count); truncated=true when either cap applied. Use water_get_series for a full date-range series. Sites read that return no series are listed in missingSites, not dropped silently. Find site numbers with water_find_sites; water_get_site_data_catalog lists the parameters and sensors a site measures and when each last reported.`,
+  description: `Get the latest instantaneous (~15-min, real-time) values for USGS sites — per-site, per-parameter records with timestamp, value, unit, and provisional/approved qualifiers. Takes up to ${SITE_LIST_MAX} site numbers, a full water_find_sites page, and reads the first ${SITE_BATCH_SIZE} distinct ones; the rest return in deferredSites, in input order, to pass as sites in another call. Omitting parameterCd requests every instantaneous parameter each site publishes. A site measuring one parameter with several sensors returns one series per sensor, each named by methodId (its time-series ID) and methodDescription; a sensor that reported nothing in the period still returns, with totalValues 0. At most ${MAX_SERIES} series return per call — every site that returned a series keeps at least one, and totalSeries reports how many the upstream returned; pass parameterCd or split the sites across calls to reach the rest. Each series returns only its ${VALUES_PER_SERIES_CAP} most recent records (totalValues reports the true count); truncated=true when either cap applied. Use water_get_series for a full date-range series. Sites read that return no series are listed in missingSites, not dropped silently. Find site numbers with water_find_sites; water_get_site_data_catalog lists sensors and their coverage dates, which can lag readings.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     sites: z
@@ -177,7 +178,7 @@ export const waterGetReadings = tool('water_get_readings', {
     missingSites: z
       .array(z.string().describe('A USGS site number read in this call that returned no series.'))
       .describe(
-        'Site numbers read in this call that returned no series, each listed once — the site does not exist, or has no instantaneous series of the requested parameter(s). A site whose sensor reported nothing in the period is not listed here: it returns a series with totalValues 0. A site not read is not listed here either: it returns in deferredSites. Empty when every site read returned a series. Check a listed site with water_get_site_data_catalog: not_found means no such site, an empty series list means it never measured the parameter, and each row’s endDate gives its last report.',
+        `Site numbers read in this call that returned no series, each listed once — the site does not exist, or has no instantaneous series of the requested parameter(s). A site whose sensor reported nothing in the period is not listed here: it returns a series with totalValues 0. A site not read is not listed here either: it returns in deferredSites. Empty when every site read returned a series. ${SENSOR_CATALOG_HINT}`,
       ),
     deferredSites: z
       .array(z.string().describe('A USGS site number not read in this call.'))
@@ -219,8 +220,7 @@ export const waterGetReadings = tool('water_get_readings', {
       reason: 'no_data_for_parameter',
       code: JsonRpcErrorCode.NotFound,
       when: 'No site read in this call returned a series and no site was deferred — each site either does not exist or has no instantaneous series of the requested parameter(s). A site whose sensor reported nothing in the period returns a series with totalValues 0 instead; when sites were deferred, the call succeeds with empty readings instead.',
-      recovery:
-        'Check each site with water_get_site_data_catalog: not_found means no such site, an empty series list means it never measured the parameter, and each row’s endDate gives its last report.',
+      recovery: SENSOR_CATALOG_HINT,
     },
     {
       reason: 'invalid_request',
@@ -355,7 +355,7 @@ export const waterGetReadings = tool('water_get_readings', {
 
     if (result.missingSites.length > 0) {
       lines.push(
-        `**No series returned for:** ${result.missingSites.join(', ')} — check each with water_get_site_data_catalog: not_found means no such site, an empty series list means it never measured the parameter.\n`,
+        `**No series returned for:** ${result.missingSites.join(', ')} — ${SENSOR_CATALOG_HINT}\n`,
       );
     }
     const deferred = formatDeferredSites(result.deferredSites);

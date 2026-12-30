@@ -7,6 +7,12 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  floodFrequency,
+  formatFrequency,
+  frequencyFields,
+} from '@/services/flood/flood-frequency.js';
+import { formatNws, nwsFields, nwsFlood } from '@/services/flood/nws-flood.js';
 import { DEPTH_BELOW_SURFACE_CODES } from '@/services/waterdata/curated-parameters.js';
 import {
   type DayPercentiles,
@@ -28,6 +34,7 @@ import { QualifierSchema } from '@/services/waterdata/observation-series.js';
 import { getReadings } from '@/services/waterdata/observations.js';
 import {
   formatDeferredSites,
+  SENSOR_CATALOG_HINT,
   SITE_BATCH_SIZE,
   SITE_LIST_MAX,
   splitSiteBatch,
@@ -39,6 +46,8 @@ import type {
 } from '@/services/waterdata/types.js';
 import { startRequest, type WaterDataRequest } from '@/services/waterdata/water-data-client.js';
 import { classifyWaterDataFailure } from '@/services/waterdata/water-data-errors.js';
+
+const CONDITIONS_HINT = `${SENSOR_CATALOG_HINT} Try water_get_readings with a longer period for a silent gage.`;
 
 /** The percentile thresholds that bound the classes, in ascending order. */
 const THRESHOLDS = [
@@ -432,11 +441,11 @@ function noSeriesMessage(
   ) {
     return `No USGS monitoring location has site number ${site}. Check the number: water_get_site_data_catalog answers not_found for a site that does not exist.`;
   }
-  const silent =
-    'water_get_readings with a longer period returns the latest value of a gage silent only in the last two hours';
-  return dailyMeans?.status === 'fulfilled'
-    ? `No ${parameterCd} data came back for site ${site} in the last 2 hours — the site may never have measured this parameter, or reported nothing in that window. water_get_site_data_catalog tells them apart (an empty series list: never measured; endDate: the last report), and ${silent}.`
-    : `No ${parameterCd} data came back for site ${site} in the last 2 hours — the site may not exist, may never have measured this parameter, or reported nothing in that window. water_get_site_data_catalog tells these apart (not_found: no such site; an empty series list: never measured; endDate: the last report), and ${silent}.`;
+  const reason =
+    dailyMeans?.status === 'fulfilled'
+      ? 'the site may have no instantaneous series or may have been silent'
+      : 'the site may not exist, have no instantaneous series or have been silent';
+  return `No ${parameterCd} data came back for site ${site} in the last 2 hours — ${reason}. ${CONDITIONS_HINT}`;
 }
 
 /**
@@ -453,10 +462,10 @@ function noReadingMessage(
   const [only] = sites;
   if (only !== undefined && sites.length === 1) {
     return seriesBySite.has(only)
-      ? `No reading for site ${only} parameter ${parameterCd} in the last 2 hours — the site reports this parameter but sent no value in that window. Call water_get_readings with a longer period for its latest value; water_get_site_data_catalog gives the series' endDate, its last report.`
+      ? `No reading for site ${only} parameter ${parameterCd} in the last 2 hours — the site reports this parameter but sent no value in that window. Try water_get_readings with a longer period. The endDate in water_get_site_data_catalog can lag readings.`
       : noSeriesMessage(only, parameterCd, dailyMeans.get(only));
   }
-  return `No ${parameterCd} reading came back in the last 2 hours for any of the ${sites.length} sites read (${sites.join(', ')}) — each may not exist, may never have measured this parameter, or reported nothing in that window. water_get_site_data_catalog tells these apart (not_found: no such site; an empty series list: never measured; endDate: the last report), and water_get_readings with a longer period returns the latest value of a gage silent only in the last two hours.`;
+  return `No ${parameterCd} reading came back in the last 2 hours for any of the ${sites.length} sites read (${sites.join(', ')}) — each site may not exist, have no instantaneous series or have been silent. ${CONDITIONS_HINT}`;
 }
 
 /** One ranked site's row. */
@@ -489,6 +498,8 @@ function conditionsRow(
 }
 
 const ConditionsRowSchema = z.object({
+  ...nwsFields,
+  ...frequencyFields,
   siteNumber: z.string().describe('USGS site number (8–15 digits, e.g. "01646500").'),
   siteName: z.string().describe('Human-readable USGS site name.'),
   parameterCd: z.string().describe('5-digit USGS parameter code that was queried (e.g. "00060").'),
@@ -653,11 +664,12 @@ function formatRow(row: z.output<typeof ConditionsRowSchema>): string {
 
   lines.push(`**Historical context status:** ${row.historicalContextStatus}`);
   if (row.note) lines.push('', `*${row.note}*`);
+  lines.push(...formatNws(row), ...formatFrequency(row));
   return lines.join('\n');
 }
 
 export const waterGetConditions = tool('water_get_conditions', {
-  description: `Rank the current reading at up to ${SITE_BATCH_SIZE} USGS sites per call against each site's full period-of-record daily-mean percentiles for the same calendar day — a "how unusual is this" percentileClass (record-high to record-low) per site, not a flood-stage or drought determination (this tool fetches no authoritative thresholds). Pass up to ${SITE_LIST_MAX} site numbers and one parameterCd: the first ${SITE_BATCH_SIZE} distinct sites are read, each with a reading in the last two hours returning one conditions row; the others read are listed in missingSites, and sites past the first ${SITE_BATCH_SIZE} return in deferredSites, in input order, to resubmit. Rankings follow the water level: for a depth-to-water code (72019) a shallower depth ranks higher. The reading is instantaneous but the percentiles are daily-mean, so the ranking is approximate (see historicalContext.comparisonBasis). When a site's record is too short to rank, its row carries historicalContext=null instead of an error. A failed metadata or statistics read or an inconsistent historical record marks only the affected rows unavailable. A reading USGS reports as no data (a seasonal, discontinued, dry, or malfunctioning gage) returns an empty currentValue with the qualifiers naming why, and is not ranked. When a site measures the parameter with several sensors (methods), one reading is used and named by methodId/methodDescription — from a sensor the statistics hold a daily-mean series for when one is, otherwise the most recent across them; water_get_readings lists every method. Use water_find_sites and water_list_parameters to resolve inputs.`,
+  description: `Rank the current reading at up to ${SITE_BATCH_SIZE} USGS sites per call against each site's full period-of-record daily-mean percentiles for the same calendar day — a "how unusual is this" percentileClass (record-high to record-low) per site, not a flood-stage or drought determination. USGS discharge (00060) and gage height (00065) include separate NWS flood categories, thresholds and forecast highs where published. Discharge also includes GageStats annual exceedance flows by study. Pass up to ${SITE_LIST_MAX} site numbers and one parameterCd: the first ${SITE_BATCH_SIZE} distinct sites are read, each with a reading in the last two hours returning one conditions row; the others read are listed in missingSites, and sites past the first ${SITE_BATCH_SIZE} return in deferredSites, in input order, to resubmit. Rankings follow the water level: for a depth-to-water code (72019) a shallower depth ranks higher. The reading is instantaneous but the percentiles are daily-mean, so the ranking is approximate (see historicalContext.comparisonBasis). When a site's record is too short to rank, its row carries historicalContext=null instead of an error. A failed metadata or statistics read or an inconsistent historical record marks only the affected rows unavailable. A reading USGS reports as no data (a seasonal, discontinued, dry, or malfunctioning gage) returns an empty currentValue with the qualifiers naming why, and is not ranked. When a site measures the parameter with several sensors (methods), one reading is used and named by methodId/methodDescription — from a sensor the statistics hold a daily-mean series for when one is, otherwise the most recent across them; water_get_readings lists every method. Use water_find_sites and water_list_parameters to resolve inputs.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     sites: z
@@ -681,7 +693,7 @@ export const waterGetConditions = tool('water_get_conditions', {
     missingSites: z
       .array(z.string().describe('A read USGS site number with no reading in the last two hours.'))
       .describe(
-        'Site numbers read in this call that returned no reading of the parameter in the last two hours, in input order — the site does not exist, never measured the parameter, or reported nothing in that window. Never lists a deferred site. Check one with water_get_site_data_catalog: not_found means no such site, an empty series list means the parameter was never measured there, and endDate gives the last report; for a gage silent only in the last two hours, water_get_readings with a longer period returns its latest value.',
+        `Site numbers read in this call with no reading of the parameter in the last two hours, in input order. Never lists a deferred site. ${CONDITIONS_HINT}`,
       ),
     deferredSites: z
       .array(z.string().describe('A USGS site number not read in this call.'))
@@ -695,9 +707,8 @@ export const waterGetConditions = tool('water_get_conditions', {
     {
       reason: 'no_data_for_parameter',
       code: JsonRpcErrorCode.NotFound,
-      when: 'No site read in this call has a reading of the parameter in the last two hours and no site was deferred: each does not exist, never measured the parameter, or reported nothing in that window. With sites deferred the call succeeds instead, listing the sites read in missingSites.',
-      recovery:
-        'Call water_get_site_data_catalog for each site the error names (it takes one site per call): not_found means no such site, an empty series list means the parameter was never measured there, and endDate gives the last report. For a gage silent only in the last two hours, call water_get_readings with a longer period.',
+      when: 'No site read in this call has a reading of the parameter in the last two hours and no site was deferred. With sites deferred the call succeeds instead, listing the sites read in missingSites.',
+      recovery: CONDITIONS_HINT,
     },
     {
       reason: 'invalid_request',
@@ -778,7 +789,15 @@ export const waterGetConditions = tool('water_get_conditions', {
       );
     }
 
-    const rows = await withStatistics(ranked, request);
+    const usgs = ranked
+      .filter(({ series }) => series.agencyCode === 'USGS')
+      .map(({ series }) => series.siteNumber);
+    const discharge = input.parameterCd === '00060';
+    const [rows, nws, frequency] = await Promise.all([
+      withStatistics(ranked, request),
+      nwsFlood(discharge || input.parameterCd === '00065' ? usgs : [], request),
+      floodFrequency(discharge ? usgs : [], request),
+    ]);
     const failures: {
       site: string;
       source: StatisticsFailure['source'];
@@ -790,7 +809,7 @@ export const waterGetConditions = tool('water_get_conditions', {
       if (statistics.status === 'rejected') {
         failures.push({ site: series.siteNumber, source: statistics.source, note: row.note });
       }
-      return row;
+      return { ...row, ...nws.get(series.siteNumber), ...frequency.get(series.siteNumber) };
     });
     if (failures.length > 0) {
       ctx.log.warning('Returning readings without historical context', {
@@ -815,7 +834,7 @@ export const waterGetConditions = tool('water_get_conditions', {
     }
     if (result.missingSites.length > 0) {
       blocks.push(
-        `**No reading in the last 2 hours:** ${result.missingSites.join(', ')} — check each with water_get_site_data_catalog: not_found means no such site, an empty series list means it never measured the parameter, and endDate gives its last report. water_get_readings with a longer period returns the latest value of a gage silent only in the last two hours.`,
+        `**No reading in the last 2 hours:** ${result.missingSites.join(', ')} — ${CONDITIONS_HINT}`,
       );
     }
     const deferredLine = formatDeferredSites(result.deferredSites);

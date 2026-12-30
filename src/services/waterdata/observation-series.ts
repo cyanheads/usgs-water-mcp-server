@@ -283,6 +283,7 @@ function seriesNaming(
 ) {
   const parameter = context.parameters.get(parameterCd);
   return {
+    agencyCode: site.agencyCode,
     siteNumber: site.siteNumber,
     siteName: site.siteName ?? '',
     parameterCd,
